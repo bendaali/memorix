@@ -1,0 +1,6 @@
+{
+  "name": "Memorix",
+  "description": "Assistant d'apprentissage intelligent — Ingestion multimodale, RAG sourcé, quiz adaptatifs et graphe de maîtrise.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

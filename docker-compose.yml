@@ -1,0 +1,47 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: memorix-postgres
+    environment:
+      POSTGRES_USER: memorix
+      POSTGRES_PASSWORD: memorix_local_password
+      POSTGRES_DB: memorix
+    ports:
+      - "5432:5432"
+    volumes:
+      - memorix_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U memorix -d memorix"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: memorix-qdrant
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - memorix_qdrant_data:/qdrant/storage
+
+  backend:
+    build:
+      context: ./backend
+    container_name: memorix-fastapi
+    environment:
+      DATABASE_URL: postgresql+psycopg://memorix:memorix_local_password@postgres:5432/memorix
+      QDRANT_URL: http://qdrant:6333
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+
+volumes:
+  memorix_pg_data:
+  memorix_qdrant_data:
