@@ -1,0 +1,6 @@
+Place your exported Rive binary file here and rename it to:
+
+coach_mascot.riv
+
+The app runtime loads:
+app/src/main/assets/animations/coach_mascot.riv

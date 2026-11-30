@@ -1,0 +1,272 @@
+<!DOCTYPE html><html lang="fr" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Progression &amp; Lacunes — Memorix</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'brand-violet': '#6D28D9',
+        'brand-violet-hover': '#7C3AED',
+        'brand-lilac': '#A78BFA',
+        'success': '#16A34A',
+        'on-success': '#272727',
+        'success-bright': '#4ADE80',
+        'success-surface': '#052E16',
+        'on-success-surface': '#BBF7D0',
+        'warning': '#D97706',
+        'on-warning': '#2A2A2A',
+        'warning-bright': '#FBBF24',
+        'warning-surface': '#3A2A0A',
+        'on-warning-surface': '#FDE68A',
+        'danger': '#DC2626',
+        'on-danger': '#FFFFFF',
+        'danger-bright': '#F87171',
+        'danger-surface': '#3F1212',
+        'on-danger-surface': '#FCA5A5',
+        'info': '#2563EB',
+        'on-info': '#FFFFFF',
+        'info-bright': '#38BDF8',
+        'light-primary': '#630ED4',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#7C3AED',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#6A4FA0',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#EDE9FE',
+        'light-on-secondary-container': '#4C1D95',
+        'light-background': '#F8FAFC',
+        'light-on-background': '#0F172A',
+        'light-surface': '#F8FAFC',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F1F5F9',
+        'light-surface-container': '#E2E8F0',
+        'light-surface-container-high': '#CBD5E1',
+        'light-on-surface': '#0F172A',
+        'light-on-surface-variant': '#475569',
+        'light-outline': '#64748B',
+        'light-outline-variant': '#CBD5E1',
+        'dark-primary': '#7C3AED',
+        'dark-on-primary': '#FFFFFF',
+        'dark-primary-container': '#2E1065',
+        'dark-on-primary-container': '#E9DDFB',
+        'dark-secondary': '#A78BFA',
+        'dark-on-secondary': '#1E1B4B',
+        'dark-secondary-container': '#3B2A72',
+        'dark-on-secondary-container': '#E9DDFB',
+        'dark-background': '#0F172A',
+        'dark-on-background': '#F8FAFC',
+        'dark-surface': '#0F172A',
+        'dark-surface-container-lowest': '#020617',
+        'dark-surface-container-low': '#1E293B',
+        'dark-surface-container': '#1E293B',
+        'dark-surface-container-high': '#334155',
+        'dark-on-surface': '#F8FAFC',
+        'dark-on-surface-variant': '#94A3B8',
+        'dark-outline': '#64748B',
+        'dark-outline-variant': '#334155',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '12px',
+        'gutter-lg': '16px',
+        'gutter-xl': '24px',
+        'section': '32px',
+        'page-margin': '20px',
+      },
+      fontFamily: {
+        'display': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'headline': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'title': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+      },
+      fontSize: {
+        'display-lg': ['36px', { lineHeight: '42px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['24px', { lineHeight: '32px', letterSpacing: '-0.2px', fontWeight: '700' }],
+        'title-lg': ['18px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-sm': ['11px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased">
+  <div class="min-h-[884px] max-w-[390px] mx-auto flex flex-col justify-between bg-light-surface dark:bg-dark-surface" data-stitch-vh="min-h-[884px]===min-h-screen">
+    <div>
+      <!-- Status bar -->
+      <div class="px-page-margin pt-3 pb-2 flex items-center justify-between">
+        <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface dark:text-dark-on-surface tabular-nums">9:41</span>
+        <div class="flex items-center gap-1.5 text-light-on-surface dark:text-dark-on-surface">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">signal_cellular_alt</span>
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">wifi</span>
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">battery_full</span>
+        </div>
+      </div>
+
+      <!-- Header -->
+      <header class="px-page-margin pt-2 pb-4 flex items-center justify-between gap-3">
+        <h1 data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface dark:text-dark-on-surface">Progression</h1>
+        <a href="../graphe-maitrise/GrapheMaitrise.html" class="min-h-[44px] px-3.5 py-2 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant text-brand-lilac inline-flex items-center gap-1.5 hover:border-brand-lilac transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">hub</span>
+          <span data-design-text-token="label-md" class="font-label text-label-md">Graphe</span>
+        </a>
+      </header>
+
+      <main class="px-page-margin pb-28 flex flex-col gap-gutter-xl">
+        <!-- Mastery Evolution Card -->
+        <article data-component-id="card-elevated" data-component-type="card" data-component-variant="elevated" class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-4 flex flex-col gap-3">
+          <div class="flex items-center justify-between">
+            <span data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Évolution de la maîtrise</span>
+            <span data-design-text-token="headline-lg" class="font-headline text-headline-lg text-brand-lilac tabular-nums">78 %</span>
+          </div>
+          <!-- Clean SVG Trend Line -->
+          <svg viewBox="0 0 300 72" class="w-full h-18" aria-label="Courbe d&#39;évolution de la maîtrise">
+            <polyline fill="none" stroke="#A78BFA" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="10,58 68,50 126,42 184,34 242,22 290,14"></polyline>
+            <circle cx="290" cy="14" r="5" fill="#7C3AED" stroke="#F8FAFC" stroke-width="2"></circle>
+          </svg>
+          <div class="flex items-center justify-between text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Lun</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Mar</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Mer</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Jeu</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm">Ven</span>
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-brand-lilac">Auj.</span>
+          </div>
+        </article>
+
+        <!-- Breakdown by Subject -->
+        <section class="flex flex-col gap-gutter-md">
+          <h2 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Par matière</h2>
+          <div class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-4 flex flex-col gap-3">
+            <div class="flex flex-col gap-1.5">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Réseaux</span>
+                <span data-design-text-token="label-md" class="font-label text-label-md text-success-bright tabular-nums">92 %</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden">
+                <div class="h-full w-[92%] rounded-full bg-success-bright"></div>
+              </div>
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">IA &amp; ML</span>
+                <span data-design-text-token="label-md" class="font-label text-label-md text-brand-lilac tabular-nums">85 %</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden">
+                <div class="h-full w-[85%] rounded-full bg-brand-lilac"></div>
+              </div>
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Bases de données</span>
+                <span data-design-text-token="label-md" class="font-label text-label-md text-info-bright tabular-nums">76 %</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden">
+                <div class="h-full w-[76%] rounded-full bg-info-bright"></div>
+              </div>
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <div class="flex items-center justify-between">
+                <span data-design-text-token="label-lg" class="font-label text-label-lg text-light-on-surface dark:text-dark-on-surface">Maths</span>
+                <span data-design-text-token="label-md" class="font-label text-label-md text-warning-bright tabular-nums">66 %</span>
+              </div>
+              <div class="w-full h-2 rounded-full bg-light-surface-container-high dark:bg-dark-surface-container-high overflow-hidden">
+                <div class="h-full w-[66%] rounded-full bg-warning-bright"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Weak Concepts & Targeted Quiz CTA -->
+        <section class="flex flex-col gap-gutter-md">
+          <h2 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface dark:text-dark-on-surface">Notions faibles</h2>
+          <div class="flex flex-wrap gap-2">
+            <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-danger-surface text-on-danger-surface font-label text-label-md">
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">priority_high</span>
+              <span data-design-text-token="label-md">VLAN</span>
+            </span>
+            <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-warning-surface text-on-warning-surface font-label text-label-md">
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">warning</span>
+              <span data-design-text-token="label-md">Sous-réseaux</span>
+            </span>
+            <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-warning-surface text-on-warning-surface font-label text-label-md">
+              <span class="material-symbols-outlined text-[14px]" aria-hidden="true">warning</span>
+              <span data-design-text-token="label-md">OSPF</span>
+            </span>
+          </div>
+          <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            Recommandé : revoir Chap. 3 (Vecteur de distance et métriques).
+          </p>
+          <a href="../quiz-feedback/QuizFeedback.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="w-full min-h-[48px] px-6 py-3 rounded-lg bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-brand-violet-hover inline-flex items-center justify-center gap-2 transition-colors duration-state-change">
+            <span data-design-text-token="label-lg" class="font-label text-label-lg">Lancer un quiz ciblé</span>
+            <span class="material-symbols-outlined text-[20px]" aria-hidden="true">chevron_right</span>
+          </a>
+        </section>
+      </main>
+    </div>
+
+    <!-- Floating Pill Bottom Nav Bar -->
+    <nav aria-label="Navigation principale" class="fixed bottom-4 left-0 right-0 max-w-[358px] mx-auto h-14 rounded-full bg-light-surface-container-low dark:bg-dark-surface-container px-3 z-20">
+      <div class="grid grid-cols-5 items-center h-full">
+        <a href="../accueil/Accueil.html" aria-label="Accueil" class="min-h-[44px] flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">
+          <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">home</span>
+        </a>
+        <a href="../cours-detail/CoursDetail.html" aria-label="Cours" class="min-h-[44px] flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">
+          <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">book</span>
+        </a>
+        <div class="flex items-center justify-center">
+          <a href="../importer-cours/ImporterCours.html" aria-label="Importer un cours" class="w-16 h-16 rounded-full bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary hover:bg-brand-violet-hover inline-flex items-center justify-center transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[30px]" aria-hidden="true">add</span>
+          </a>
+        </div>
+        <a href="../assistant-ia/AssistantIA.html" aria-label="Assistant IA" class="min-h-[44px] flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface">
+          <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">sms</span>
+        </a>
+        <a href="../progression/Progression.html" aria-label="Progression" aria-current="page" class="min-h-[44px] flex items-center justify-center text-light-primary dark:text-brand-lilac">
+          <span class="material-symbols-outlined text-[24px]" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">pie_chart</span>
+        </a>
+      </div>
+    </nav>
+  </div>
+
+
+</body></html>

@@ -1,0 +1,37 @@
+*.pyc
+
+# Environment variables
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Local data and databases
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Credentials and private keys
+.netrc
+.pypirc
+.npmrc
+credentials.json
+service-account*.json
+id_rsa
+id_rsa.*
+id_ed25519
+id_ed25519.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+
+# Local machine configuration
+local.properties
+
+# Python cache
+**/__pycache__/
+

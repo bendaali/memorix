@@ -1,0 +1,11 @@
+{
+  "rive_file": "coach_mascot.riv",
+  "state_machine": "CoachMachine",
+  "inputs": {
+    "isListening": "boolean",
+    "isThinking": "boolean",
+    "isTalking": "boolean"
+  },
+  "target_fps": 24,
+  "notes": "This is an example contract file for animation artists and integrators."
+}

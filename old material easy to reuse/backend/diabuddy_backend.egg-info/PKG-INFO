@@ -1,0 +1,169 @@
+Metadata-Version: 2.4
+Name: diabuddy-backend
+Version: 0.1.0
+Summary: DiaBuddy V1 backend (FastAPI)
+Requires-Python: >=3.12
+Description-Content-Type: text/markdown
+Requires-Dist: fastapi>=0.115.0
+Requires-Dist: uvicorn[standard]>=0.30.0
+Requires-Dist: pydantic>=2.8.0
+Requires-Dist: pydantic-settings>=2.4.0
+Requires-Dist: python-jose[cryptography]>=3.3.0
+Requires-Dist: pyotp>=2.9.0
+Requires-Dist: passlib[bcrypt]>=1.7.4
+Requires-Dist: httpx>=0.27.0
+Requires-Dist: qdrant-client>=1.11.0
+Requires-Dist: pymupdf>=1.24.10
+Requires-Dist: pypdf>=5.0.0
+Requires-Dist: pdf2image>=1.17.0
+Requires-Dist: pytesseract>=0.3.13
+Requires-Dist: langdetect>=1.0.9
+Requires-Dist: rapidfuzz>=3.10.0
+Requires-Dist: sqlalchemy>=2.0.35
+Requires-Dist: alembic>=1.13.2
+Requires-Dist: psycopg[binary]>=3.2.1
+Requires-Dist: redis>=5.0.8
+Provides-Extra: dev
+Requires-Dist: pytest>=8.3.0; extra == "dev"
+Requires-Dist: pytest-cov>=5.0.0; extra == "dev"
+Provides-Extra: asr-local
+Requires-Dist: transformers>=4.46.0; extra == "asr-local"
+Requires-Dist: torch>=2.4.0; extra == "asr-local"
+Requires-Dist: torchaudio>=2.4.0; extra == "asr-local"
+Requires-Dist: soundfile>=0.12.1; extra == "asr-local"
+Requires-Dist: speechbrain>=1.0.0; extra == "asr-local"
+
+# DiaBuddy Backend
+
+FastAPI implementation of DiaBuddy V1 API contract.
+
+## Run
+
+```bash
+# from repo root
+docker compose up -d postgres redis qdrant
+
+# from backend/
+pip install -e .[dev]
+python -m alembic upgrade head
+uvicorn app.main:app --reload
+```
+
+## Demo Web Console
+
+After starting the API, open:
+
+- `http://127.0.0.1:8000/demo`
+
+This page includes a built-in API playground with presets for all current endpoints:
+
+- auth (TOTP)
+- glucose / ramadan / nutrition
+- chat + voice + source feedback
+- reminders / gamification / audit
+- admin RAG ingestion and source governance
+
+Voice helpers in demo:
+
+- upload an audio file that is auto-injected into `/v1/chat/voice/transcribe` when `audio_base64` is `null`
+- preview and download MP3 when `/v1/chat/voice/synthesize` returns `audio_base64`
+
+## Env vars
+
+- `DIABUDDY_ENV` (`dev`|`staging`|`prod`)
+- `DIABUDDY_JWT_SECRET`
+- `DIABUDDY_JWT_ALG` (default `HS256`)
+- `DIABUDDY_ACCESS_TOKEN_MINUTES` (default `30`)
+- `DIABUDDY_REFRESH_TOKEN_MINUTES` (default `43200`)
+- `DIABUDDY_AUTH_CHALLENGE_TTL_MINUTES` (default `5`)
+- `DIABUDDY_TOTP_ISSUER` (default `DiaBuddy`)
+- `DIABUDDY_TOTP_VALID_WINDOW` (default `1`)
+- `DIABUDDY_DATABASE_URL` (default `postgresql+psycopg://diabuddy:diabuddy@localhost:5432/diabuddy`)
+- `DIABUDDY_REDIS_URL` (default `redis://localhost:6379/0`)
+- `DIABUDDY_USE_REDIS` (`true`|`false`)
+- `DIABUDDY_QDRANT_URL` (default `http://localhost:6333`)
+- `DIABUDDY_QDRANT_API_KEY`
+- `DIABUDDY_QDRANT_COLLECTION_V2` (default `medical_corpus_v2`)
+- `DIABUDDY_QDRANT_ACTIVE_COLLECTION` (default `medical_corpus_v2`)
+- `DIABUDDY_RAG_CORPUS_PATH` (default `../Pacte`)
+- `DIABUDDY_RAG_EMBEDDING_MODEL` (default `text-embedding-004`)
+- `DIABUDDY_RAG_MIN_SCORE` (default `0.45`)
+- `DIABUDDY_RAG_MIN_RESULTS` (default `1`)
+- `DIABUDDY_RAG_CHUNK_CHARS` (default `900`)
+- `DIABUDDY_RAG_CHUNK_OVERLAP` (default `150`)
+- `DIABUDDY_RAG_OCR_LANGS` (default `fra+ara`)
+- `DIABUDDY_RAG_AI_ENRICHMENT` (`true`|`false`)
+- `DIABUDDY_DEMO_SOURCE_PROPOSAL_ENABLED` (`true`|`false`)
+- `GOOGLE_AI_API_KEY`
+- `ELEVENLABS_API_KEY`
+- `ELEVENLABS_VOICE_ID`
+- `ELEVENLABS_MODEL_ID` (default `eleven_v3`)
+- `DIABUDDY_ASR_MODE` (`hf_api`|`local`, default `hf_api`)
+- `DIABUDDY_ASR_LOCAL_CACHE_DIR` (default `.cache/asr`)
+- `HF_API_TOKEN`
+
+## Migrations
+
+```bash
+python -m alembic upgrade head
+python -m alembic downgrade -1
+```
+
+## Integration Tests (Docker Stack)
+
+Run these against local `postgres` + `redis` + `qdrant` containers:
+
+```bash
+DIABUDDY_RUN_DOCKER_INTEGRATION=true \
+DIABUDDY_DATABASE_URL=postgresql+psycopg://diabuddy:diabuddy@localhost:5432/diabuddy \
+DIABUDDY_REDIS_URL=redis://localhost:6379/0 \
+DIABUDDY_QDRANT_URL=http://localhost:6333 \
+python -m pytest -m integration -q
+```
+
+## RAG Ingestion (Pacte -> PostgreSQL + Qdrant)
+
+```bash
+# preview discovered files
+python -m app.rag.cli --source-path ../Pacte --preview
+
+# run ingestion (legacy json + pdf)
+python -m app.rag.cli \
+  --source-path ../Pacte \
+  --trust-tier bronze \
+  --clinical-grade-default B
+```
+
+Admin API endpoints:
+
+- `POST /v1/admin/rag/ingestions`
+- `GET /v1/admin/rag/ingestions/{run_id}`
+- `GET /v1/admin/rag/documents`
+- `GET /v1/admin/rag/sources?status=pending|approved|rejected`
+- `POST /v1/admin/rag/sources/{source_id}/approve`
+- `POST /v1/admin/rag/sources/{source_id}/reject`
+- `POST /v1/chat/source-feedback`
+
+## Local ASR Mode (SalahZa SpeechBrain)
+
+If you want `SalahZa/Tunisian_Automatic_Speech_Recognition` locally, install local ASR deps and switch mode:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y libsndfile1
+pip install -e .[asr-local]
+```
+
+In `backend/.env`:
+
+```env
+DIABUDDY_ASR_MODE=local
+HF_ASR_MODEL=SalahZa/Tunisian_Automatic_Speech_Recognition
+DIABUDDY_ASR_LOCAL_CACHE_DIR=.cache/asr
+```
+
+Notes:
+
+- first local run downloads model weights to cache (can take time)
+- `HF_API_TOKEN` is not required in `local` mode
+- if local load/inference fails and `HF_API_TOKEN` is set, backend auto-falls back to HF hosted inference for the same model

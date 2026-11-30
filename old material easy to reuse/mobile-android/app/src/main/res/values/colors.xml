@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="primary_900">#2D2A8C</color>
+    <color name="primary_700">#4A47B8</color>
+    <color name="lavender_100">#D6D3F4</color>
+    <color name="lavender_200">#B8B4E8</color>
+    <color name="accent_pink">#FF5AAE</color>
+    <color name="sky_soft">#9DD7FF</color>
+    <color name="neutral_0">#FFFFFF</color>
+</resources>
+

@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DiaBuddy - Demo client</title>
+    <link rel="stylesheet" href="/demo/assets/demo.css" />
+  </head>
+  <body>
+    <div class="bg-orb orb-a"></div>
+    <div class="bg-orb orb-b"></div>
+
+    <main class="app-shell">
+      <section id="loginView" class="screen auth-screen">
+        <div class="brand-block">
+          <p class="eyebrow">DiaBuddy</p>
+          <h1>Un accompagnement clinique dans un parcours simple.</h1>
+          <p class="lede">Connectez-vous avec votre numero de telephone et votre application d'authentification. Apres connexion, testez le chat, l'OCR glycemie et l'analyse nutritionnelle par photo.</p>
+        </div>
+
+        <div class="auth-card">
+          <div class="auth-step">
+            <p class="step-kicker">Etape 1</p>
+            <h2>Demander votre QR</h2>
+            <label>
+              Numero de telephone
+              <input id="phoneInput" type="text" value="+21611112222" autocomplete="tel" />
+            </label>
+            <button id="setupBtn" class="primary">Generer le QR Authenticator</button>
+          </div>
+
+          <div class="auth-divider"></div>
+
+          <div class="auth-step">
+            <p class="step-kicker">Etape 2</p>
+            <h2>Verifier et entrer</h2>
+            <div class="qr-panel">
+              <img id="qrImage" alt="Authenticator QR code" />
+              <div class="qr-copy">
+                <label>
+                  ID de demande
+                  <input id="requestIdInput" type="text" readonly />
+                </label>
+                <label>
+                  URI de provisionnement
+                  <textarea id="provisioningUriInput" rows="3" readonly></textarea>
+                </label>
+              </div>
+            </div>
+            <div class="inline-fields">
+              <label>
+                OTP actuel
+                <input id="totpCodeInput" type="text" maxlength="6" inputmode="numeric" />
+              </label>
+              <label>
+                PIN local
+                <input id="pinInput" type="password" value="1234" />
+              </label>
+            </div>
+            <div class="auth-actions">
+              <button id="verifyBtn" class="primary">Connexion</button>
+              <button id="refreshBtn" class="secondary" type="button">Rafraichir le jeton</button>
+            </div>
+            <p id="authLine" class="status-line"></p>
+          </div>
+        </div>
+      </section>
+
+      <section id="appView" class="screen hidden">
+        <header class="topbar">
+          <div>
+            <p class="eyebrow">DiaBuddy - Demo client</p>
+            <h2 id="welcomeLine">Bienvenue</h2>
+          </div>
+          <div class="topbar-actions">
+            <a id="adminLink" class="secondary hidden" href="#" target="_blank" rel="noreferrer">Tableau de bord admin</a>
+            <button id="logoutBtn" class="secondary">Deconnexion</button>
+          </div>
+        </header>
+
+        <nav class="tabbar" aria-label="Sections de demonstration">
+          <button class="tab active" data-tab="chatPage">Conversation</button>
+          <button class="tab" data-tab="glucosePage">Controle glycemie</button>
+          <button class="tab" data-tab="nutritionPage">Nutrition</button>
+        </nav>
+
+        <section id="chatPage" class="page active">
+          <div class="panel chat-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Conversation</h3>
+                <p id="conversationMeta" class="muted">No active conversation yet.</p>
+              </div>
+              <div class="panel-head-actions">
+                <select id="languageSelect">
+                  <option value="TN">TN</option>
+                  <option value="AR">AR</option>
+                  <option value="FR">FR</option>
+                </select>
+                <button id="refreshConversationBtn" class="secondary">Rafraichir</button>
+              </div>
+            </div>
+
+            <div id="transcriptPane" class="transcript"></div>
+
+            <div class="composer">
+              <textarea id="textInput" rows="2" placeholder="Ecrivez votre message ici"></textarea>
+              <div class="composer-actions">
+                <button id="sendBtn" class="primary">Envoyer</button>
+                <button id="micBtn" class="secondary">Micro</button>
+              </div>
+            </div>
+
+            <label class="upload-card inline-upload">
+              <span>Import audio de secours</span>
+              <input id="chatAudioInput" type="file" accept="audio/*" />
+            </label>
+
+            <p id="chatStatus" class="muted"></p>
+            <div id="assistantAudio" class="audio-box"></div>
+          </div>
+        </section>
+
+        <section id="glucosePage" class="page">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h3>Controle glycemie</h3>
+                <p class="muted">Importez une photo du lecteur de glycemie, enregistrez la mesure et consultez les tendances jour par jour avec des alertes de risque.</p>
+              </div>
+              <div class="panel-head-actions">
+                <button id="glucoseRefreshBtn" class="secondary">Rafraichir le tableau</button>
+              </div>
+            </div>
+            <div class="upload-grid">
+              <label class="upload-card">
+                <span>Photo du lecteur</span>
+                <input id="glucoseImageInput" type="file" accept="image/*" />
+              </label>
+              <label>
+                Fenetre de jeune
+                <select id="glucoseWindowSelect">
+                  <option value="SUHOOR_PRE">Suhoor Pre</option>
+                  <option value="FASTING_DAY" selected>Journee de jeune</option>
+                  <option value="IFTAR">Iftar</option>
+                </select>
+              </label>
+            </div>
+            <button id="glucoseOcrBtn" class="primary">Analyser la photo glycemie</button>
+            <p id="glucoseImageInfo" class="muted">Aucune image selectionnee.</p>
+            <div id="glucoseOcrResult" class="result-card hidden"></div>
+
+            <div id="glucoseSummary" class="metric-grid"></div>
+            <div id="glucoseInsights" class="insight-grid"></div>
+
+            <div class="chart-grid">
+              <div class="result-card">
+                <div class="chart-head">
+                  <h4>Moyenne quotidienne</h4>
+                  <p class="muted">Moyenne glycemique par jour a partir des mesures enregistrees.</p>
+                </div>
+                <div id="glucoseDailyChart" class="chart-surface"></div>
+              </div>
+
+              <div class="result-card">
+                <div class="chart-head">
+                  <h4>Mesures recentes</h4>
+                  <p class="muted">Dernieres valeurs par jour et etiquettes de risque.</p>
+                </div>
+                <div id="glucoseRecentList" class="reading-list"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="nutritionPage" class="page">
+          <div class="panel">
+            <div class="panel-head">
+              <div>
+                <h3>Nutrition</h3>
+                <p class="muted">Importez une photo du plat. DiaBuddy identifie le plat, estime sa composition puis evalue l'impact glycemique probable avec le contexte deja enregistre et les informations manquantes que vous ajoutez ici.</p>
+              </div>
+            </div>
+            <label class="upload-card">
+              <span>Photo du plat</span>
+              <input id="nutritionImageInput" type="file" accept="image/*" />
+            </label>
+            <div class="context-form">
+              <label>
+                Type de diabète
+                <input id="nutritionDiabetesType" type="text" placeholder="ex: type 1" />
+              </label>
+              <label>
+                Glycémie actuelle
+                <input id="nutritionCurrentGlucose" type="number" min="20" max="700" placeholder="ex: 118" />
+              </label>
+              <label>
+                Objectif glycémique
+                <input id="nutritionTargetRange" type="text" placeholder="80-130 mg/dL" />
+              </label>
+              <label>
+                Moment du repas
+                <input id="nutritionMealTiming" type="text" placeholder="iftar, déjeuner, snack..." />
+              </label>
+              <label>
+                Activité
+                <input id="nutritionActivityContext" type="text" placeholder="marche prévue, repos..." />
+              </label>
+              <label>
+                Traitement
+                <input id="nutritionTreatmentContext" type="text" placeholder="metformine, insuline..." />
+              </label>
+              <label>
+                Sensibilité glucides
+                <input id="nutritionCarbSensitivity" type="text" placeholder="faible, moyenne, élevée..." />
+              </label>
+              <label>
+                Portion
+                <input id="nutritionPortionSize" type="text" placeholder="petite, moyenne, grande..." />
+              </label>
+              <label class="wide">
+                Autres facteurs
+                <textarea id="nutritionOtherContext" rows="2" placeholder="notes utiles, contexte Ramadan, etc."></textarea>
+              </label>
+            </div>
+            <button id="nutritionAnalyzeBtn" class="primary">Analyser la photo du plat</button>
+            <p id="nutritionImageInfo" class="muted">Aucune image selectionnee.</p>
+            <div id="nutritionResult" class="result-card hidden"></div>
+          </div>
+        </section>
+      </section>
+    </main>
+
+    <script src="/demo/assets/demo.js"></script>
+  </body>
+</html>

@@ -1,0 +1,22 @@
+باش نحافظوا على سلامتك: يا خويا، ما دامك شربت الماء، ربي يعينك تكمل نهارك. راقب سكرك مليح بعد الفطور. حاول تاكل صحي في السحور والفطور. Je n'ai pas suffisamment de preuves RAG pour une reponse de confiance.
+"باش نحافظوا على سلامتك: يا سيدي، الدلاع والبطيخ فيه سكر برشا. الأكل هذا وحدو ينجم يرفع السكر في الدم. من الأفضل تتجنب الأكلات اللي فيها سكر زايد وقت الصيام. راقب مستوى السكر متاعك بانتظام. Je n'ai pas suffisamment de preuves RAG pour une reponse de confiance."
+"باش نحافظوا على سلامتك: يا خويا، رمضان شهر العبادة والصبر. كل في حدود المعقول وما تفرطش في الأكل. ركز على الأكل الصحي والمتوازن في السحور والفطور. ربي يعينك على الصيام. Je n'ai pas suffisamment de preuves RAG pour une reponse de confiance."
+"باش نحافظوا على سلامتك: رمضان مبارك! ان شاء الله لاباس.  نجمو نتبعو سكر الدم بانتظام.  حاول تاكل صحي وقت الفطور والسحور.  اشرب برشة ماء بين الفطور والسحور. Je n'ai pas suffisamment de preuves RAG pour une reponse de confiance."
+باش نحافظوا على سلامتك: الله يهديك خويا، ربي يتقبل منك.  إذا أطلق أريح بالغلط، ما تبطلش صيامتك، كملها و ربي يسهل.  المهم برشا تشرب ماء و تهوى على روحك باش تريح معدتك.  ربي يحفظك و يخليلك الصحة
+باش نحافظوا على سلامتك: يا خويا العزيز، الله يعاونك. الوقوف يخلي السكر يهبط، لازم تقعد وتاكل حاجة سريعة باش يرجع عادي. خيرلك تقيس السكر توا، و إذا كان ناقص برشة لازم تفطر باش ما تحوشش. ما تزيدش تڨعد واقف و ربي يسهل. Je n'ai pas suffisamment de preuves RAG pour une reponse de confiance.
+باش نحافظوا على سلامتك: لا يا خو، متخافش، الموت ما يجيبش برشة. لازمك تتبع نصيحة طبيبك بالزّبط و متقطعش دواك. إذا حسّيت بالخوف و الدوخة، الأفضل تفطر و تراجع طبيبك في أقرب وقت. ربي يحفظك و يعاونك في رمضان. Je n'ai pas suffisamment de preuves RAG pour une reponse de confiance.
+باش نحافظوا على سلامتك: يا خويا، طبيبك هو اللي يعلمك شنوة صالح ليك. كان قالك البهيم المحشي ميسالش، لازم تسمع كلامو و متغامرش بصيامك. الصحة أولا و أهم، و ربي يتقبل منك. برك كل على روحك و متزيدش حالتك. Je n'ai pas suffisamment de preuves RAG pour une reponse de confiance.
+"text": "يا ديبودي لقيت الطبيب متاعي يأكل في بهيم محشي في رمضان، قال لي بسمالله ياخي كليت معه، هل صيامه مقبول؟",
+"reply_text": "باش نحافظوا على سلامتك: يا خويا، ربي يهديه طبيبك، أما الأكل في رمضان يفسد الصيام.  أحسن حاجة تعملها هي تزيد في مراقبة نسبة السكر في الدم و تتبع تعليمات طبيبك بالضبط.  الصيام مقبول من عند ربي بالنية الصالحة و التوبة، أما الأكل يخلّي الصيام باطل.  ربي يتقبل منا و منك. Je n'ai pas suffisamment de preuves RAG pour une reponse de confiance.",
+        
+# Chat context + token efficiency
+# Store compact conversation history in PostgreSQL and inject only the latest short turns.
+DIABUDDY_CHAT_HISTORY_MESSAGES_LIMIT=8
+DIABUDDY_CHAT_HISTORY_CHARS_PER_MESSAGE=180
+DIABUDDY_CHAT_SMALL_TALK_REPEAT_WINDOW=8
+DIABUDDY_CHAT_MAX_OUTPUT_TOKENS=220
+DIABUDDY_CHAT_RETRY_MAX_OUTPUT_TOKENS=360
+DIABUDDY_CHAT_REPLY_MAX_CHARS=820
+
+# NOTE: Repeated generic prompts (hello/test/ok/bonjour/salam...) should use pre-recorded cache responses
+# to avoid paid LLM tokens whenever possible.
