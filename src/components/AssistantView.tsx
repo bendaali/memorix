@@ -11,8 +11,10 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, loadOfflineCache } from '../lib/api';
+import { playPop, playTap } from '../lib/sound';
 import type { CitationRef, RagSession, Subject } from '../types/memorix';
 
 interface AssistantViewProps {
@@ -90,6 +92,7 @@ export function AssistantView({
     try {
       const res = await api.askRag(q, selectedCourseId || null);
       if (res?.session && res.session.id) {
+        playPop();
         setSessions((prev) => [
           res.session,
           ...prev.filter((s): s is RagSession => Boolean(s && s.id)),
@@ -371,7 +374,10 @@ export function AssistantView({
             <button
               key={sample}
               type="button"
-              onClick={() => setQuestion(sample)}
+              onClick={() => {
+                playTap();
+                setQuestion(sample);
+              }}
               className="text-xs px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-night-card border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-brand-lilac transition-colors"
             >
               {sample}
@@ -393,10 +399,21 @@ export function AssistantView({
             Posez une première question pour obtenir une réponse sourcée avec citations cliquables.
           </div>
         ) : (
-          safeSessions.map((item) => {
+          safeSessions.map((item, idx) => {
             const citations = Array.isArray(item.citations) ? item.citations : [];
             return (
-              <div key={item.id} className="flex flex-col gap-3">
+              <motion.div
+                key={item.id}
+                initial={{ opacity: 0, y: 14, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{
+                  type: 'spring',
+                  stiffness: 380,
+                  damping: 30,
+                  delay: Math.min(idx * 0.04, 0.2),
+                }}
+                className="flex flex-col gap-3"
+              >
                 {/* User Question */}
                 <div className="flex justify-end">
                   <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-brand-violet text-white px-4 py-3 text-sm">
@@ -435,23 +452,27 @@ export function AssistantView({
                     {citations.length > 0 && (
                       <div className="flex flex-wrap items-center gap-2 pt-1">
                         {citations.map((cit) => (
-                          <button
+                          <motion.button
                             key={cit.chunkId}
                             type="button"
-                            onClick={() => setActiveCitation(cit)}
+                            whileTap={{ scale: 0.94 }}
+                            onClick={() => {
+                              playTap();
+                              setActiveCitation(cit);
+                            }}
                             className="min-h-[36px] px-3 py-1.5 rounded-full bg-violet-100 dark:bg-[#3B2A72] text-violet-900 dark:text-violet-100 hover:bg-violet-200 dark:hover:bg-[#4C3691] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
                           >
                             <BookOpen className="w-3.5 h-3.5" />
                             <span>
                               {cit.chapterLabel} • p.{cit.pageNumber}
                             </span>
-                          </button>
+                          </motion.button>
                         ))}
                       </div>
                     )}
                   </article>
                 )}
-              </div>
+              </motion.div>
             );
           })
         )}

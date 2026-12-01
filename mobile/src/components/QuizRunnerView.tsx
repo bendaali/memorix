@@ -2,20 +2,33 @@ import {
   AlertCircle,
   CheckCircle2,
   ChevronRight,
+  Flame,
+  Trophy,
   X,
   XCircle,
 } from 'lucide-react-native';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { api } from '../lib/api';
+import {
+  playCorrect,
+  playPop,
+  playQuizComplete,
+  playTap,
+  playWhoosh,
+  playWrong,
+} from '../lib/sound';
 import type { AppTheme } from '../theme';
 import type { QuizSession } from '../types/memorix';
+import { ConfettiBurst } from './Effects';
 
 interface QuizRunnerViewProps {
   quiz: QuizSession;
@@ -41,21 +54,122 @@ export function QuizRunnerView({
   const [validated, setValidated] = useState(false);
   const [answers, setAnswers] = useState<Record<string, number>>({});
   const [submitting, setSubmitting] = useState(false);
+  const [streak, setStreak] = useState(0);
   const [completedQuiz, setCompletedQuiz] = useState<QuizSession | null>(
     quiz.scoreObtained !== null ? quiz : null
   );
 
+  // Native Animated values
+  const questionSlide = useRef(new Animated.Value(0)).current;
+  const questionOpacity = useRef(new Animated.Value(1)).current;
+  const shakeX = useRef(new Animated.Value(0)).current;
+  const correctPop = useRef(new Animated.Value(1)).current;
+  const feedbackSlide = useRef(new Animated.Value(28)).current;
+  const feedbackOpacity = useRef(new Animated.Value(0)).current;
+  const resultScale = useRef(new Animated.Value(0.6)).current;
+  const resultOpacity = useRef(new Animated.Value(0)).current;
+
   const currentQuestion = quiz.questions[currentIndex];
   const total = quiz.questions.length;
 
+  useEffect(() => {
+    questionSlide.setValue(26);
+    questionOpacity.setValue(0);
+    Animated.parallel([
+      Animated.timing(questionOpacity, {
+        toValue: 1,
+        duration: 210,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.spring(questionSlide, {
+        toValue: 0,
+        stiffness: 350,
+        damping: 26,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [currentIndex, questionOpacity, questionSlide]);
+
+  useEffect(() => {
+    if (!completedQuiz) return;
+    const score = completedQuiz.scoreObtained ?? 0;
+    const ratio = score / Math.max(1, completedQuiz.questions.length);
+    playQuizComplete(ratio);
+
+    resultScale.setValue(0.6);
+    resultOpacity.setValue(0);
+    Animated.parallel([
+      Animated.spring(resultScale, {
+        toValue: 1,
+        stiffness: 280,
+        damping: 18,
+        useNativeDriver: true,
+      }),
+      Animated.timing(resultOpacity, {
+        toValue: 1,
+        duration: 280,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [completedQuiz, resultOpacity, resultScale]);
+
   const handleValidate = () => {
     if (selectedOption === null || !currentQuestion) return;
+    const right = selectedOption === currentQuestion.correctIndex;
     setAnswers((prev) => ({ ...prev, [currentQuestion.id]: selectedOption }));
     setValidated(true);
+
+    feedbackSlide.setValue(24);
+    feedbackOpacity.setValue(0);
+    Animated.parallel([
+      Animated.spring(feedbackSlide, {
+        toValue: 0,
+        stiffness: 360,
+        damping: 26,
+        useNativeDriver: true,
+      }),
+      Animated.timing(feedbackOpacity, {
+        toValue: 1,
+        duration: 200,
+        useNativeDriver: true,
+      }),
+    ]).start();
+
+    if (right) {
+      const nextStreak = streak + 1;
+      setStreak(nextStreak);
+      playCorrect(nextStreak);
+      Animated.sequence([
+        Animated.spring(correctPop, {
+          toValue: 1.045,
+          stiffness: 500,
+          damping: 16,
+          useNativeDriver: true,
+        }),
+        Animated.spring(correctPop, {
+          toValue: 1,
+          stiffness: 400,
+          damping: 22,
+          useNativeDriver: true,
+        }),
+      ]).start();
+    } else {
+      setStreak(0);
+      playWrong();
+      Animated.sequence([
+        Animated.timing(shakeX, { toValue: -9, duration: 48, useNativeDriver: true }),
+        Animated.timing(shakeX, { toValue: 9, duration: 48, useNativeDriver: true }),
+        Animated.timing(shakeX, { toValue: -6, duration: 48, useNativeDriver: true }),
+        Animated.timing(shakeX, { toValue: 6, duration: 48, useNativeDriver: true }),
+        Animated.timing(shakeX, { toValue: 0, duration: 45, useNativeDriver: true }),
+      ]).start();
+    }
   };
 
   const handleContinue = async () => {
     if (currentIndex + 1 < total) {
+      playWhoosh();
       setCurrentIndex((i) => i + 1);
       setSelectedOption(null);
       setValidated(false);
@@ -101,10 +215,11 @@ export function QuizRunnerView({
     }
   };
 
-  // Result & Detailed Correction Screen
+  // Result & Detailed Celebration Screen
   if (completedQuiz) {
     const score = completedQuiz.scoreObtained ?? 0;
-    const ratio = score / Math.max(1, completedQuiz.questions.length);
+    const totalQ = Math.max(1, completedQuiz.questions.length);
+    const ratio = score / totalQ;
     const wrongItems = completedQuiz.corrections.filter((c) => !c.isCorrect);
     const ringColor =
       ratio >= 0.7 ? '#10B981' : ratio >= 0.4 ? '#F59E0B' : '#EF4444';
@@ -133,21 +248,45 @@ export function QuizRunnerView({
             { backgroundColor: theme.card, borderColor: theme.border },
           ]}
         >
-          <View style={[styles.scoreCircle, { borderColor: ringColor }]}>
-            <Text style={[styles.scoreNumber, { color: ringColor }]}>
-              {score}/{completedQuiz.questions.length}
+          <ConfettiBurst active={ratio >= 0.5} count={ratio >= 0.8 ? 32 : 20} />
+
+          <Animated.View
+            style={{
+              alignItems: 'center',
+              gap: 10,
+              opacity: resultOpacity,
+              transform: [{ scale: resultScale }],
+            }}
+          >
+            {ratio >= 0.7 && (
+              <View style={styles.trophyPill}>
+                <Trophy size={15} color="#F59E0B" />
+                <Text style={styles.trophyText}>
+                  {ratio === 1 ? 'Score parfait !' : 'Bravo !'}
+                </Text>
+              </View>
+            )}
+
+            <View style={[styles.scoreCircle, { borderColor: ringColor }]}>
+              <Text style={[styles.scoreNumber, { color: ringColor }]}>
+                {score}/{completedQuiz.questions.length}
+              </Text>
+              <Text style={[styles.microLabel, { color: theme.textMuted }]}>
+                {Math.round(ratio * 100)}%
+              </Text>
+            </View>
+
+            <Text style={[styles.titleMd, { color: theme.text }]}>
+              {ratio >= 0.8
+                ? 'Très bien !'
+                : ratio >= 0.5
+                  ? 'Bon effort, continuez !'
+                  : 'Notions à consolider'}
             </Text>
-          </View>
-          <Text style={[styles.titleMd, { color: theme.text }]}>
-            {ratio >= 0.8
-              ? 'Très bien !'
-              : ratio >= 0.5
-                ? 'Bon effort, continuez !'
-                : 'Notions à consolider'}
-          </Text>
-          <Text style={[styles.metaSmall, { color: theme.textMuted }]}>
-            {completedQuiz.courseTitle} · maîtrise mise à jour
-          </Text>
+            <Text style={[styles.metaSmall, { color: theme.textMuted }]}>
+              {completedQuiz.courseTitle} · maîtrise mise à jour
+            </Text>
+          </Animated.View>
         </View>
 
         {wrongItems.length > 0 && (
@@ -219,7 +358,10 @@ export function QuizRunnerView({
 
         <View style={{ gap: 10 }}>
           <Pressable
-            onPress={onViewRecommendations}
+            onPress={() => {
+              playPop();
+              onViewRecommendations();
+            }}
             style={[
               styles.primaryBtn,
               { backgroundColor: theme.brandViolet },
@@ -246,7 +388,7 @@ export function QuizRunnerView({
 
   return (
     <View style={styles.container}>
-      {/* Progress Header */}
+      {/* Progress Header + Live Streak */}
       <View style={styles.rowCenterGap}>
         <Pressable
           onPress={onClose}
@@ -269,124 +411,174 @@ export function QuizRunnerView({
             style={[
               styles.progressFill,
               {
-                width: `${((currentIndex + 1) / total) * 100}%`,
-                backgroundColor: theme.brandViolet,
+                width: `${((currentIndex + (validated ? 1 : 0.35)) / total) * 100}%`,
+                backgroundColor: streak >= 2 ? '#10B981' : theme.brandViolet,
               },
             ]}
           />
         </View>
+
+        {streak >= 2 && (
+          <View style={styles.streakBadge}>
+            <Flame size={14} color="#F59E0B" />
+            <Text style={styles.streakText}>×{streak}</Text>
+          </View>
+        )}
 
         <Text style={[styles.boldSmall, { color: theme.textMuted }]}>
           {currentIndex + 1}/{total}
         </Text>
       </View>
 
-      {/* Question Card */}
-      <View
-        style={[
-          styles.card,
-          { backgroundColor: theme.card, borderColor: theme.border, gap: 8 },
-        ]}
+      {/* Animated Question & Options */}
+      <Animated.View
+        style={{
+          gap: 16,
+          opacity: questionOpacity,
+          transform: [
+            { translateX: Animated.add(questionSlide, shakeX) },
+            { scale: correctPop },
+          ],
+        }}
       >
-        <Text style={[styles.boldSmall, { color: theme.brandAccentText }]}>
-          Question {currentIndex + 1} · {quiz.courseTitle}
-        </Text>
-        <Text style={[styles.questionText, { color: theme.text }]}>
-          {currentQuestion.prompt}
-        </Text>
-      </View>
+        {/* Question Card */}
+        <View
+          style={[
+            styles.card,
+            { backgroundColor: theme.card, borderColor: theme.border, gap: 8 },
+          ]}
+        >
+          <Text style={[styles.boldSmall, { color: theme.brandAccentText }]}>
+            Question {currentIndex + 1} · {quiz.courseTitle}
+          </Text>
+          <Text style={[styles.questionText, { color: theme.text }]}>
+            {currentQuestion.prompt}
+          </Text>
+        </View>
 
-      {/* Options */}
-      <View style={{ gap: 10 }}>
-        {currentQuestion.options.map((opt, idx) => {
-          const isSelected = selectedOption === idx;
-          const isRightOption = idx === currentQuestion.correctIndex;
+        {/* Options */}
+        <View style={{ gap: 10 }}>
+          {currentQuestion.options.map((opt, idx) => {
+            const isSelected = selectedOption === idx;
+            const isRightOption = idx === currentQuestion.correctIndex;
 
-          let bg = theme.card;
-          let border = theme.border;
-          let textColor = theme.text;
-          let opacity = 1;
+            let bg = theme.card;
+            let border = theme.border;
+            let textColor = theme.text;
+            let opacity = 1;
 
-          if (!validated && isSelected) {
-            bg = theme.citationHighlightBg;
-            border = theme.brandViolet;
-          } else if (validated) {
-            if (isRightOption) {
-              bg = theme.emeraldBg;
-              border = '#10B981';
-              textColor = theme.emeraldText;
-            } else if (isSelected && !isRightOption) {
-              bg = theme.redBg;
-              border = '#EF4444';
-              textColor = theme.redText;
-            } else {
-              opacity = 0.55;
+            if (!validated && isSelected) {
+              bg = theme.citationHighlightBg;
+              border = theme.brandViolet;
+            } else if (validated) {
+              if (isRightOption) {
+                bg = theme.emeraldBg;
+                border = '#10B981';
+                textColor = theme.emeraldText;
+              } else if (isSelected && !isRightOption) {
+                bg = theme.redBg;
+                border = '#EF4444';
+                textColor = theme.redText;
+              } else {
+                opacity = 0.52;
+              }
             }
-          }
 
-          return (
-            <Pressable
-              key={idx}
-              disabled={validated}
-              onPress={() => setSelectedOption(idx)}
-              style={[
-                styles.optionBtn,
-                {
-                  backgroundColor: bg,
-                  borderColor: border,
-                  borderWidth: !validated && isSelected ? 2 : 1,
-                  opacity,
-                },
-              ]}
-            >
-              <View
-                style={[
-                  styles.letterBox,
-                  { backgroundColor: theme.elevated },
+            return (
+              <Pressable
+                key={idx}
+                disabled={validated}
+                onPress={() => {
+                  playTap();
+                  setSelectedOption(idx);
+                }}
+                style={({ pressed }) => [
+                  styles.optionBtn,
+                  {
+                    backgroundColor: bg,
+                    borderColor: border,
+                    borderWidth:
+                      (!validated && isSelected) ||
+                      (validated && (isRightOption || isSelected))
+                        ? 2
+                        : 1,
+                    opacity,
+                    transform: [{ scale: pressed && !validated ? 0.98 : 1 }],
+                  },
                 ]}
               >
-                <Text style={[styles.boldSmall, { color: theme.text }]}>
-                  {OPTION_LETTERS[idx]}
+                <View
+                  style={[
+                    styles.letterBox,
+                    {
+                      backgroundColor:
+                        validated && isRightOption
+                          ? '#10B981'
+                          : validated && isSelected && !isRightOption
+                            ? '#EF4444'
+                            : !validated && isSelected
+                              ? theme.brandViolet
+                              : theme.elevated,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.boldSmall,
+                      {
+                        color:
+                          (!validated && isSelected) ||
+                          (validated && (isRightOption || isSelected))
+                            ? '#FFFFFF'
+                            : theme.text,
+                      },
+                    ]}
+                  >
+                    {OPTION_LETTERS[idx]}
+                  </Text>
+                </View>
+                <Text style={[styles.optionText, { color: textColor }]}>
+                  {opt}
                 </Text>
-              </View>
-              <Text style={[styles.optionText, { color: textColor }]}>
-                {opt}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Animated.View>
 
-      {/* Bottom Action or Feedback */}
+      {/* Bottom Action or Bouncy Feedback */}
       {!validated ? (
         <Pressable
           disabled={selectedOption === null}
           onPress={handleValidate}
-          style={[
+          style={({ pressed }) => [
             styles.primaryBtn,
             {
               backgroundColor: theme.brandViolet,
               opacity: selectedOption === null ? 0.4 : 1,
+              transform: [{ scale: pressed ? 0.97 : 1 }],
             },
           ]}
         >
           <Text style={styles.primaryBtnText}>Valider</Text>
         </Pressable>
       ) : (
-        <View
+        <Animated.View
           style={[
             styles.feedbackBox,
             {
               backgroundColor: isCorrect ? theme.emeraldBg : theme.redBg,
               borderColor: isCorrect ? '#10B981' : '#EF4444',
+              opacity: feedbackOpacity,
+              transform: [{ translateY: feedbackSlide }],
             },
           ]}
         >
           <View style={styles.feedbackRow}>
             {isCorrect ? (
-              <CheckCircle2 size={20} color="#10B981" />
+              <CheckCircle2 size={22} color="#10B981" />
             ) : (
-              <XCircle size={20} color="#EF4444" />
+              <XCircle size={22} color="#EF4444" />
             )}
             <View style={{ flex: 1, gap: 4 }}>
               <Text
@@ -395,7 +587,11 @@ export function QuizRunnerView({
                   { color: isCorrect ? theme.emeraldText : theme.redText },
                 ]}
               >
-                {isCorrect ? 'Bonne réponse !' : 'Réponse incorrecte'}
+                {isCorrect
+                  ? streak >= 2
+                    ? `Excellente série ×${streak} !`
+                    : 'Bonne réponse !'
+                  : 'Réponse incorrecte'}
               </Text>
               <Text
                 style={[
@@ -425,9 +621,12 @@ export function QuizRunnerView({
           <Pressable
             disabled={submitting}
             onPress={() => void handleContinue()}
-            style={[
+            style={({ pressed }) => [
               styles.primaryBtn,
-              { backgroundColor: isCorrect ? '#059669' : '#DC2626' },
+              {
+                backgroundColor: isCorrect ? '#059669' : '#DC2626',
+                transform: [{ scale: pressed ? 0.97 : 1 }],
+              },
             ]}
           >
             {submitting && <ActivityIndicator size="small" color="#FFFFFF" />}
@@ -435,7 +634,7 @@ export function QuizRunnerView({
               {currentIndex + 1 < total ? 'Continuer' : 'Voir mon résultat'}
             </Text>
           </Pressable>
-        </View>
+        </Animated.View>
       )}
     </View>
   );
@@ -464,13 +663,41 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   progressTrack: {
-    height: 10,
+    height: 12,
     borderRadius: 999,
     overflow: 'hidden',
   },
   progressFill: {
     height: '100%',
     borderRadius: 999,
+  },
+  streakBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(245, 158, 11, 0.18)',
+  },
+  streakText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#F59E0B',
+  },
+  trophyPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+  },
+  trophyText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#F59E0B',
   },
   titleMd: { fontSize: 19, fontWeight: '700' },
   sectionTitle: { fontSize: 16, fontWeight: '600' },
@@ -538,12 +765,13 @@ const styles = StyleSheet.create({
     padding: 24,
     alignItems: 'center',
     gap: 10,
+    overflow: 'hidden',
   },
   scoreCircle: {
-    width: 110,
-    height: 110,
-    borderRadius: 55,
-    borderWidth: 4,
+    width: 116,
+    height: 116,
+    borderRadius: 58,
+    borderWidth: 5,
     alignItems: 'center',
     justifyContent: 'center',
   },

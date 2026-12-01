@@ -9,7 +9,10 @@ import {
   Sparkles,
   Target,
 } from 'lucide-react';
+import { motion } from 'motion/react';
+import { playPop, playTap } from '../lib/sound';
 import type { DashboardPayload, Subject } from '../types/memorix';
+import { AnimatedNumber } from './Effects';
 
 interface DashboardViewProps {
   data: DashboardPayload;
@@ -67,7 +70,8 @@ export function DashboardView({
     return pts
       .map((p, idx) => {
         const x = (idx / Math.max(1, pts.length - 1)) * width;
-        const y = height - (Math.min(100, Math.max(0, p.score)) / 100) * (height - 8) - 4;
+        const y =
+          height - (Math.min(100, Math.max(0, p.score)) / 100) * (height - 8) - 4;
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(' ');
@@ -85,24 +89,38 @@ export function DashboardView({
           </h1>
         </div>
 
-        <div className="rounded-2xl bg-white dark:bg-night-card border border-slate-200 dark:border-slate-800 p-8 sm:p-12 flex flex-col items-center text-center max-w-xl mx-auto w-full">
-          <div className="w-24 h-24 rounded-full bg-brand-violet/15 border border-brand-violet/30 flex items-center justify-center mb-6">
+        <motion.div
+          initial={{ opacity: 0, y: 16, scale: 0.97 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ type: 'spring', stiffness: 320, damping: 24 }}
+          className="rounded-2xl bg-white dark:bg-night-card border border-slate-200 dark:border-slate-800 p-8 sm:p-12 flex flex-col items-center text-center max-w-xl mx-auto w-full"
+        >
+          <motion.div
+            animate={{ y: [0, -6, 0] }}
+            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+            className="w-24 h-24 rounded-full bg-brand-violet/15 border border-brand-violet/30 flex items-center justify-center mb-6"
+          >
             <BookOpen className="w-10 h-10 text-brand-violet dark:text-brand-lilac" />
-          </div>
+          </motion.div>
           <h2 className="text-xl font-bold mb-2">Aucun cours pour l&apos;instant</h2>
           <p className="text-sm text-slate-600 dark:text-slate-400 max-w-sm mb-6">
             Importez un PDF, une photo de tableau ou une note vocale pour démarrer vos révisions guidées par l&apos;IA.
           </p>
-          <button
+          <motion.button
             type="button"
             disabled={offline}
-            onClick={onOpenCapture}
-            className="min-h-[48px] px-6 py-3 rounded-2xl bg-brand-violet hover:bg-brand-violet-hover text-white font-semibold text-sm inline-flex items-center gap-2 transition-colors disabled:opacity-50"
+            whileHover={{ scale: 1.03 }}
+            whileTap={{ scale: 0.96 }}
+            onClick={() => {
+              playPop();
+              onOpenCapture();
+            }}
+            className="btn-tactile min-h-[48px] px-6 py-3 rounded-2xl bg-brand-violet hover:bg-brand-violet-hover text-white font-semibold text-sm inline-flex items-center gap-2 transition-colors disabled:opacity-50"
           >
             <Plus className="w-5 h-5" />
             <span>Importer mon premier cours</span>
-          </button>
-        </div>
+          </motion.button>
+        </motion.div>
       </div>
     );
   }
@@ -118,29 +136,42 @@ export function DashboardView({
             Prêt à apprendre ?
           </h1>
         </div>
-        <button
+        <motion.button
           type="button"
-          onClick={onOpenProgression}
+          whileHover={{ scale: 1.02 }}
+          whileTap={{ scale: 0.97 }}
+          onClick={() => {
+            playTap();
+            onOpenProgression();
+          }}
           className="hidden sm:inline-flex min-h-[44px] px-4 py-2 rounded-2xl bg-slate-100 dark:bg-night-card border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-brand-lilac items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
         >
           <span>Voir le graphe de maîtrise</span>
           <ChevronRight className="w-4 h-4" />
-        </button>
+        </motion.button>
       </div>
 
       {/* Hero Row: Global Mastery + Next Targeted Revision */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        <button
+        <motion.button
           type="button"
-          onClick={onOpenProgression}
-          className="lg:col-span-7 text-left rounded-2xl bg-gradient-to-br from-[#6D28D9] to-[#4C1D95] text-white p-6 flex items-center justify-between gap-6 shadow-lg shadow-brand-violet/20 hover:brightness-105 transition-all"
+          initial={{ opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          whileHover={{ y: -2, scale: 1.01 }}
+          whileTap={{ scale: 0.985 }}
+          transition={{ type: 'spring', stiffness: 360, damping: 26 }}
+          onClick={() => {
+            playTap();
+            onOpenProgression();
+          }}
+          className="lg:col-span-7 text-left rounded-2xl bg-gradient-to-br from-[#6D28D9] to-[#4C1D95] text-white p-6 flex items-center justify-between gap-6 shadow-lg shadow-brand-violet/25 hover:brightness-105 transition-all"
         >
           <div className="flex flex-col gap-1.5">
             <span className="text-xs font-medium text-violet-200">
               Maîtrise globale
             </span>
             <div className="text-4xl font-bold tabular-nums tracking-tight">
-              {user.globalMastery}%
+              <AnimatedNumber value={user.globalMastery} durationMs={700} />%
             </div>
             <span className="text-xs text-violet-200/90">
               {user.coursesCount} cours · {user.quizzesCount} quiz complétés
@@ -152,23 +183,31 @@ export function DashboardView({
               className="w-32 h-11 overflow-visible"
               aria-hidden="true"
             >
-              <polyline
+              <motion.polyline
                 fill="none"
                 stroke="#4ADE80"
                 strokeWidth="3"
                 strokeLinecap="round"
                 strokeLinejoin="round"
                 points={sparkPoints}
+                initial={{ pathLength: 0, opacity: 0.4 }}
+                animate={{ pathLength: 1, opacity: 1 }}
+                transition={{ duration: 0.85, ease: [0.16, 1, 0.3, 1] }}
               />
             </svg>
             <span className="text-[11px] font-medium text-emerald-300">
               Tendance active
             </span>
           </div>
-        </button>
+        </motion.button>
 
         {nextRevision && (
-          <div className="lg:col-span-5 rounded-2xl bg-white dark:bg-night-card border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between gap-4">
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: 'spring', stiffness: 360, damping: 26, delay: 0.06 }}
+            className="lg:col-span-5 rounded-2xl bg-white dark:bg-night-card border border-slate-200 dark:border-slate-800 p-5 flex flex-col justify-between gap-4"
+          >
             <div className="flex items-start justify-between gap-3">
               <div>
                 <div className="flex items-center gap-1.5 text-brand-violet dark:text-brand-lilac text-xs font-semibold mb-1">
@@ -185,16 +224,21 @@ export function DashboardView({
               </span>
             </div>
             {nextRevision.courseId && (
-              <button
+              <motion.button
                 type="button"
-                onClick={() => onStartTargetedQuiz(nextRevision.courseId!)}
-                className="min-h-[44px] w-full rounded-2xl bg-slate-900 dark:bg-brand-violet text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-brand-violet-hover inline-flex items-center justify-center gap-2 transition-colors"
+                whileHover={{ scale: 1.015 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => {
+                  playPop();
+                  onStartTargetedQuiz(nextRevision.courseId!);
+                }}
+                className="btn-tactile min-h-[44px] w-full rounded-2xl bg-slate-900 dark:bg-brand-violet text-white text-xs font-semibold hover:bg-slate-800 dark:hover:bg-brand-violet-hover inline-flex items-center justify-center gap-2 transition-colors"
               >
                 <Sparkles className="w-4 h-4" />
                 <span>Lancer le quiz ciblé</span>
-              </button>
+              </motion.button>
             )}
-          </div>
+          </motion.div>
         )}
       </div>
 
@@ -208,11 +252,24 @@ export function DashboardView({
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          {subjects.map((subject) => (
-            <button
+          {subjects.map((subject, idx) => (
+            <motion.button
               key={subject.id}
               type="button"
-              onClick={() => onOpenSubject(subject.id)}
+              initial={{ opacity: 0, y: 14, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              whileHover={{ y: -3, scale: 1.02 }}
+              whileTap={{ scale: 0.97 }}
+              transition={{
+                type: 'spring',
+                stiffness: 380,
+                damping: 26,
+                delay: 0.05 + idx * 0.045,
+              }}
+              onClick={() => {
+                playTap();
+                onOpenSubject(subject.id);
+              }}
               className="text-left rounded-2xl bg-white dark:bg-night-card border border-slate-200 dark:border-slate-800 p-4 flex flex-col justify-between gap-4 hover:border-brand-lilac transition-colors min-h-[132px]"
             >
               <div className="flex items-center justify-between gap-2">
@@ -240,16 +297,23 @@ export function DashboardView({
                   </span>
                 </div>
                 <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all duration-300"
+                  <motion.div
+                    className="h-full rounded-full origin-left"
+                    initial={{ scaleX: 0 }}
+                    animate={{ scaleX: Math.min(1, subject.masteryRate / 100) }}
+                    transition={{
+                      duration: 0.65,
+                      delay: 0.14 + idx * 0.05,
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
                     style={{
-                      width: `${subject.masteryRate}%`,
+                      width: '100%',
                       backgroundColor: subject.colorHex,
                     }}
                   />
                 </div>
               </div>
-            </button>
+            </motion.button>
           ))}
         </div>
       </section>

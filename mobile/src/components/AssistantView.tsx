@@ -29,6 +29,7 @@ import {
   View,
 } from 'react-native';
 import { api, loadOfflineCache } from '../lib/api';
+import { playPop } from '../lib/sound';
 import type { AppTheme } from '../theme';
 import type { CitationRef, RagSession, Subject } from '../types/memorix';
 
@@ -113,6 +114,7 @@ export function AssistantView({
     try {
       const res = await api.askRag(q, selectedCourseId || null);
       if (res?.session && res.session.id) {
+        playPop();
         setSessions((prev) => [
           res.session,
           ...prev.filter((s): s is RagSession => Boolean(s && s.id)),

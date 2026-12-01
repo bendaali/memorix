@@ -8,10 +8,13 @@ import {
   Shield,
   Sun,
   User,
+  Volume2,
+  VolumeX,
   WifiOff,
 } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../lib/api';
+import { isSoundEnabled, playPop, playTap, setSoundEnabled } from '../lib/sound';
 import type { Subject, ThemeMode, UserProfile } from '../types/memorix';
 
 interface ProfileViewProps {
@@ -38,6 +41,14 @@ export function ProfileView({
 }: ProfileViewProps) {
   const [section, setSection] = useState<'main' | 'reminders' | 'subjects' | 'privacy'>('main');
   const [saving, setSaving] = useState(false);
+  const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
+
+  const handleToggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    setSoundEnabled(next);
+    if (next) playPop();
+  };
 
   const updatePrefs = async (patch: Partial<UserProfile>) => {
     setSaving(true);
@@ -270,7 +281,10 @@ export function ProfileView({
       <div className="rounded-2xl bg-white dark:bg-night-card border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden">
         <button
           type="button"
-          onClick={() => setSection('subjects')}
+          onClick={() => {
+            playTap();
+            setSection('subjects');
+          }}
           className="w-full min-h-[56px] px-5 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
         >
           <span className="flex items-center gap-3 text-sm font-medium">
@@ -282,7 +296,10 @@ export function ProfileView({
 
         <button
           type="button"
-          onClick={() => setSection('reminders')}
+          onClick={() => {
+            playTap();
+            setSection('reminders');
+          }}
           className="w-full min-h-[56px] px-5 flex items-center justify-between hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
         >
           <span className="flex items-center gap-3 text-sm font-medium">
@@ -338,6 +355,29 @@ export function ProfileView({
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="min-h-[56px] px-5 flex items-center justify-between">
+          <span className="flex items-center gap-3 text-sm font-medium">
+            {soundOn ? (
+              <Volume2 className="w-4 h-4 text-emerald-500" />
+            ) : (
+              <VolumeX className="w-4 h-4 text-slate-400" />
+            )}
+            <span>Effets sonores</span>
+          </span>
+          <button
+            type="button"
+            onClick={handleToggleSound}
+            aria-label="Activer ou désactiver les effets sonores"
+            className={`w-12 h-7 rounded-full transition-colors p-1 flex items-center ${
+              soundOn
+                ? 'bg-emerald-500 justify-end'
+                : 'bg-slate-300 dark:bg-slate-700 justify-start'
+            }`}
+          >
+            <span className="w-5 h-5 rounded-full bg-white shadow" />
+          </button>
         </div>
 
         <div className="min-h-[56px] px-5 flex items-center justify-between">

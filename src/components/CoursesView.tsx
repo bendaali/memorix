@@ -13,8 +13,10 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { api, loadOfflineCache } from '../lib/api';
+import { playPop, playSuccess, playTap, playWhoosh, playWrong } from '../lib/sound';
 import type {
   Course,
   FlashcardConfidence,
@@ -135,6 +137,10 @@ export function CoursesView({
   const handleReviewCard = async (confidence: FlashcardConfidence) => {
     const card = flashcards[cardIndex];
     if (!card) return;
+    if (confidence === 'acquis') playSuccess();
+    else if (confidence === 'moyen') playTap();
+    else playWrong();
+
     setFlashcards((prev) =>
       prev.map((c) => (c.id === card.id ? { ...c, confidence } : c))
     );
@@ -247,77 +253,130 @@ export function CoursesView({
     return (
       <div className="flex flex-col gap-5 max-w-xl mx-auto">
         <div className="flex items-center justify-between">
-          <button
+          <motion.button
             type="button"
+            whileTap={{ scale: 0.94 }}
             onClick={() => {
+              playTap();
               setFlashcardMode(false);
               setCardFlipped(false);
             }}
             className="min-h-[44px] px-4 rounded-2xl bg-slate-100 dark:bg-night-card border border-slate-200 dark:border-slate-800 text-xs font-semibold"
           >
             ← Retour au cours
-          </button>
+          </motion.button>
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
             Fiche {cardIndex + 1} / {flashcards.length} · {activeCourse?.title}
           </span>
         </div>
 
-        <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-          <div
-            className="h-full bg-brand-violet transition-all duration-200"
-            style={{ width: `${((cardIndex + 1) / flashcards.length) * 100}%` }}
+        <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+          <motion.div
+            className="h-full bg-brand-violet rounded-full"
+            initial={false}
+            animate={{ width: `${((cardIndex + 1) / flashcards.length) * 100}%` }}
+            transition={{ type: 'spring', stiffness: 280, damping: 28 }}
           />
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCardFlipped((f) => !f)}
-          className="min-h-[280px] rounded-3xl bg-gradient-to-br from-[#23154B] to-[#13192D] border border-brand-violet/60 text-white p-8 flex flex-col items-center justify-between text-center shadow-xl transition-transform active:scale-[0.99]"
-        >
-          <span className="text-xs font-semibold text-brand-lilac">
-            {cardFlipped ? 'Réponse' : 'Question'} · {currentCard.sourceLabel}
-          </span>
-          <p className="text-lg sm:text-xl font-bold leading-snug max-w-md text-balance">
-            {cardFlipped ? currentCard.answer : currentCard.question}
-          </p>
-          <span className="inline-flex items-center gap-1.5 text-xs text-slate-300">
-            <RotateCw className="w-3.5 h-3.5" />
-            <span>Touchez pour retourner</span>
-          </span>
-        </button>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={currentCard.id}
+            initial={{ opacity: 0, x: 36, scale: 0.96 }}
+            animate={{ opacity: 1, x: 0, scale: 1 }}
+            exit={{ opacity: 0, x: -36, scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+            className="perspective-1000 w-full"
+          >
+            <motion.button
+              type="button"
+              onClick={() => {
+                playWhoosh();
+                setCardFlipped((f) => !f);
+              }}
+              animate={{ rotateY: cardFlipped ? 180 : 0 }}
+              transition={{ type: 'spring', stiffness: 260, damping: 24 }}
+              className="relative w-full min-h-[290px] preserve-3d cursor-pointer text-center"
+              style={{ transformStyle: 'preserve-3d' }}
+            >
+              {/* Front Face (Question) */}
+              <div className="absolute inset-0 backface-hidden rounded-3xl bg-gradient-to-br from-[#23154B] to-[#13192D] border border-brand-violet/60 text-white p-8 flex flex-col items-center justify-between shadow-xl">
+                <span className="text-xs font-semibold text-brand-lilac">
+                  Question · {currentCard.sourceLabel}
+                </span>
+                <p className="text-lg sm:text-xl font-bold leading-snug max-w-md text-balance">
+                  {currentCard.question}
+                </p>
+                <span className="inline-flex items-center gap-1.5 text-xs text-slate-300">
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>Touchez pour retourner</span>
+                </span>
+              </div>
+
+              {/* Back Face (Answer) */}
+              <div
+                className="absolute inset-0 backface-hidden rounded-3xl bg-gradient-to-br from-[#132F2B] to-[#0F1B2E] border border-emerald-500/50 text-white p-8 flex flex-col items-center justify-between shadow-xl"
+                style={{ transform: 'rotateY(180deg)' }}
+              >
+                <span className="text-xs font-semibold text-emerald-300">
+                  Réponse · {currentCard.sourceLabel}
+                </span>
+                <p className="text-lg sm:text-xl font-bold leading-snug max-w-md text-balance">
+                  {currentCard.answer}
+                </p>
+                <span className="inline-flex items-center gap-1.5 text-xs text-emerald-200/80">
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>Évaluez votre maîtrise ci-dessous</span>
+                </span>
+              </div>
+            </motion.button>
+          </motion.div>
+        </AnimatePresence>
 
         {!cardFlipped ? (
-          <button
+          <motion.button
             type="button"
-            onClick={() => setCardFlipped(true)}
-            className="min-h-[48px] w-full rounded-2xl bg-brand-violet hover:bg-brand-violet-hover text-white font-semibold text-sm"
+            whileTap={{ scale: 0.97 }}
+            onClick={() => {
+              playWhoosh();
+              setCardFlipped(true);
+            }}
+            className="min-h-[48px] w-full rounded-2xl bg-brand-violet hover:bg-brand-violet-hover text-white font-semibold text-sm btn-tactile"
           >
             Afficher la réponse
-          </button>
+          </motion.button>
         ) : (
-          <div className="grid grid-cols-3 gap-2.5">
-            <button
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ type: 'spring', stiffness: 400, damping: 28 }}
+            className="grid grid-cols-3 gap-2.5"
+          >
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => void handleReviewCard('a_revoir')}
               className="min-h-[48px] rounded-2xl bg-red-500/15 border border-red-500 text-red-500 dark:text-red-300 text-xs font-semibold"
             >
               À revoir
-            </button>
-            <button
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => void handleReviewCard('moyen')}
               className="min-h-[48px] rounded-2xl bg-amber-500/15 border border-amber-500 text-amber-600 dark:text-amber-300 text-xs font-semibold"
             >
               Moyen
-            </button>
-            <button
+            </motion.button>
+            <motion.button
               type="button"
+              whileTap={{ scale: 0.94 }}
               onClick={() => void handleReviewCard('acquis')}
               className="min-h-[48px] rounded-2xl bg-emerald-500/15 border border-emerald-500 text-emerald-600 dark:text-emerald-300 text-xs font-semibold"
             >
               Acquis
-            </button>
-          </div>
+            </motion.button>
+          </motion.div>
         )}
       </div>
     );
@@ -482,14 +541,26 @@ export function CoursesView({
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setTab(t.id)}
-                className={`min-h-[40px] rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
+                onClick={() => {
+                  if (tab !== t.id) {
+                    playTap();
+                    setTab(t.id);
+                  }
+                }}
+                className={`relative min-h-[40px] rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
                   tab === t.id
-                    ? 'bg-brand-violet text-white shadow-sm'
+                    ? 'text-white'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                {t.label}
+                {tab === t.id && (
+                  <motion.span
+                    layoutId="courses-subtab-pill"
+                    transition={{ type: 'spring', stiffness: 450, damping: 32 }}
+                    className="absolute inset-0 rounded-xl bg-brand-violet shadow-sm"
+                  />
+                )}
+                <span className="relative z-10">{t.label}</span>
               </button>
             ))}
           </div>
@@ -673,10 +744,13 @@ export function CoursesView({
                     {flashcards.length} fiche(s) générée(s) depuis ce cours. Retournez chaque carte et évaluez votre maîtrise.
                   </p>
                 </div>
-                <button
+                <motion.button
                   type="button"
                   disabled={flashcards.length === 0}
+                  whileHover={{ scale: 1.01 }}
+                  whileTap={{ scale: 0.97 }}
                   onClick={() => {
+                    playPop();
                     setCardIndex(0);
                     setCardFlipped(false);
                     setFlashcardMode(true);
@@ -685,7 +759,7 @@ export function CoursesView({
                 >
                   <span>Réviser les fiches</span>
                   <ChevronRight className="w-4 h-4" />
-                </button>
+                </motion.button>
               </div>
             </div>
           )}

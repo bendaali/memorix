@@ -33,8 +33,10 @@ import {
   View,
 } from 'react-native';
 import { api, type ReactNativeFilePayload } from '../lib/api';
+import { playPop, playSuccess } from '../lib/sound';
 import type { AppTheme } from '../theme';
 import type { DocumentRecord, DocumentType, Subject } from '../types/memorix';
+import { ConfettiBurst } from './Effects';
 
 interface CaptureModalProps {
   visible: boolean;
@@ -114,6 +116,7 @@ export function CaptureModal({
         .then((res) => {
           setActiveDoc(res.document);
           if (res.document.indexingStatus === 'INDEXE') {
+            playSuccess();
             onIngestionComplete(res.document.courseId);
           }
         })
@@ -353,9 +356,14 @@ export function CaptureModal({
           <View
             style={[
               styles.readySheet,
-              { backgroundColor: theme.surface, borderColor: theme.border },
+              {
+                backgroundColor: theme.surface,
+                borderColor: theme.border,
+                overflow: 'hidden',
+              },
             ]}
           >
+            <ConfettiBurst active={true} count={28} />
             <View style={styles.readyCircle}>
               <Check size={40} color="#FFFFFF" strokeWidth={3} />
             </View>
@@ -397,6 +405,7 @@ export function CaptureModal({
             <View style={{ width: '100%', gap: 10 }}>
               <Pressable
                 onPress={() => {
+                  playPop();
                   const cid = activeDoc.courseId;
                   setActiveDoc(null);
                   onNavigateToAssistant(cid);
@@ -410,6 +419,7 @@ export function CaptureModal({
               </Pressable>
               <Pressable
                 onPress={() => {
+                  playPop();
                   const cid = activeDoc.courseId;
                   setActiveDoc(null);
                   onNavigateToCourse(cid);

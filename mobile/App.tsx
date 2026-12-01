@@ -26,6 +26,7 @@ import { AuthView, SplashView } from './src/components/AuthViews';
 import { CaptureModal } from './src/components/CaptureModal';
 import { CoursesView } from './src/components/CoursesView';
 import { DashboardView } from './src/components/DashboardView';
+import { AnimatedPage } from './src/components/Effects';
 import { ProfileView } from './src/components/ProfileView';
 import { ProgressionView } from './src/components/ProgressionView';
 import { QuizRunnerView } from './src/components/QuizRunnerView';
@@ -35,6 +36,12 @@ import {
   loadOfflineCache,
   setStoredToken,
 } from './src/lib/api';
+import {
+  initSoundPreference,
+  playPop,
+  playTap,
+  playWhoosh,
+} from './src/lib/sound';
 import { useAppTheme } from './src/theme';
 import type {
   DashboardPayload,
@@ -45,6 +52,14 @@ import type {
 
 type ActiveTab = 'accueil' | 'cours' | 'assistant' | 'progression' | 'profil';
 
+const TAB_ORDER: ActiveTab[] = [
+  'accueil',
+  'cours',
+  'assistant',
+  'progression',
+  'profil',
+];
+
 function MemorixShell() {
   const [booting, setBooting] = useState(true);
   const [user, setUser] = useState<UserProfile | null>(null);
@@ -54,6 +69,7 @@ function MemorixShell() {
   );
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('accueil');
+  const [navDirection, setNavDirection] = useState<1 | -1>(1);
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(
     null
   );
@@ -77,6 +93,24 @@ function MemorixShell() {
   const isOffline = offlineSimulated;
 
   const theme = useAppTheme(user?.themePreference || 'dark');
+
+  useEffect(() => {
+    void initSoundPreference();
+  }, []);
+
+  const navigateTab = useCallback(
+    (next: ActiveTab, withSound = true) => {
+      if (next !== activeTab) {
+        const curIdx = TAB_ORDER.indexOf(activeTab);
+        const nextIdx = TAB_ORDER.indexOf(next);
+        setNavDirection(nextIdx >= curIdx ? 1 : -1);
+        if (withSound) playTap();
+      }
+      setActiveQuiz(null);
+      setActiveTab(next);
+    },
+    [activeTab]
+  );
 
   const refreshData = useCallback(async () => {
     if (isOffline) {
@@ -159,6 +193,7 @@ function MemorixShell() {
       const cached = cache.cachedQuizzes || [];
       const match = cached.find((q) => q.courseId === courseId) || cached[0];
       if (match) {
+        playWhoosh();
         setActiveQuiz({ ...match, scoreObtained: null, corrections: [] });
         return;
       }
@@ -166,9 +201,11 @@ function MemorixShell() {
       return;
     }
 
+    playPop();
     setGeneratingQuiz(true);
     try {
       const res = await api.generateQuiz({ courseId, weakNotions, count });
+      playWhoosh();
       setActiveQuiz(res.quiz);
     } catch (err) {
       setQuizError((err as Error).message);
@@ -185,11 +222,12 @@ function MemorixShell() {
       setSelectedSubjectId(subj.id);
     }
     setSelectedCourseId(courseId);
-    setActiveTab('cours');
+    navigateTab('cours');
   };
 
   const handleQuickThemeToggle = () => {
     if (!user) return;
+    playTap();
     const next = user.themePreference === 'dark' ? 'light' : 'dark';
     setUser({ ...user, themePreference: next });
     if (!isOffline) {
@@ -198,6 +236,7 @@ function MemorixShell() {
   };
 
   const handleSignOut = () => {
+    playTap();
     void setStoredToken(null);
     setUser(null);
     setDashboard(null);
@@ -255,12 +294,7 @@ function MemorixShell() {
           },
         ]}
       >
-        <Pressable
-          onPress={() => {
-            setActiveQuiz(null);
-            setActiveTab('accueil');
-          }}
-        >
+        <Pressable onPress={() => navigateTab('accueil')}>
           <Text style={[styles.brandTitle, { color: theme.text }]}>
             Memorix
           </Text>
@@ -283,10 +317,7 @@ function MemorixShell() {
           </Pressable>
 
           <Pressable
-            onPress={() => {
-              setActiveQuiz(null);
-              setActiveTab('profil');
-            }}
+            onPress={() => navigateTab('profil')}
             accessibilityLabel="Profil et paramètres"
             style={[
               styles.profileCircleBtn,
@@ -332,101 +363,124 @@ function MemorixShell() {
           </View>
         )}
 
-        {generatingQuiz ? (
-          <View style={styles.generatingWrap}>
-            <ActivityIndicator size="large" color={theme.brandAccentText} />
-            <Text style={[styles.generatingText, { color: theme.text }]}>
-              Génération du quiz adaptatif depuis vos cours…
-            </Text>
-          </View>
-        ) : activeQuiz ? (
-          <QuizRunnerView
-            quiz={activeQuiz}
-            theme={theme}
-            offline={isOffline}
-            onClose={() => setActiveQuiz(null)}
-            onCompleted={() => void refreshData()}
-            onViewRecommendations={() => {
-              setActiveQuiz(null);
-              setActiveTab('progression');
-            }}
-          />
-        ) : activeTab === 'accueil' ? (
-          <DashboardView
-            data={dashboard}
-            theme={theme}
-            offline={isOffline}
-            onOpenSubject={(sid) => {
-              setSelectedSubjectId(sid);
-              const s = dashboard.subjects.find((x) => x.id === sid);
-              setSelectedCourseId(s?.courses[0]?.id || null);
-              setActiveTab('cours');
-            }}
-            onOpenCapture={() => {
-              setCaptureDefaultCourseId(null);
-              setCaptureOpen(true);
-            }}
-            onStartTargetedQuiz={(cid) => void handleStartQuiz(cid, [], 5)}
-            onOpenProgression={() => setActiveTab('progression')}
-          />
-        ) : activeTab === 'cours' ? (
-          <CoursesView
-            subjects={dashboard.subjects}
-            selectedSubjectId={selectedSubjectId}
-            selectedCourseId={selectedCourseId}
-            theme={theme}
-            offline={isOffline}
-            masteryNodes={progression?.graphNodes || []}
-            onSelectSubject={(sid) => {
-              setSelectedSubjectId(sid);
-              const s = dashboard.subjects.find((x) => x.id === sid);
-              setSelectedCourseId(s?.courses[0]?.id || null);
-            }}
-            onSelectCourse={(cid) => setSelectedCourseId(cid)}
-            onOpenCapture={(cid) => {
-              setCaptureDefaultCourseId(cid || null);
-              setCaptureOpen(true);
-            }}
-            onStartQuiz={(cid, weak, count) =>
-              void handleStartQuiz(cid, weak, count)
-            }
-            onAskAssistant={(cid, prefill) => {
-              setAssistantCourseId(cid);
-              setAssistantPrefill(prefill || null);
-              setActiveTab('assistant');
-            }}
-            onSubjectsRefresh={() => void refreshData()}
-          />
-        ) : activeTab === 'assistant' ? (
-          <AssistantView
-            subjects={dashboard.subjects}
-            initialCourseId={assistantCourseId}
-            initialPrompt={assistantPrefill}
-            theme={theme}
-            offline={isOffline}
-            onOpenCourse={handleOpenCourseById}
-          />
-        ) : activeTab === 'progression' && progression ? (
-          <ProgressionView
-            data={progression}
-            theme={theme}
-            onStartTargetedQuiz={(cid, weak) =>
-              void handleStartQuiz(cid, weak, 5)
-            }
-            onOpenCourse={handleOpenCourseById}
-          />
-        ) : (
-          <ProfileView
-            user={user}
-            subjects={dashboard.subjects}
-            theme={theme}
-            offlineSimulated={offlineSimulated}
-            onToggleOfflineSimulated={() => setOfflineSimulated((v) => !v)}
-            onUserUpdated={(updated) => setUser(updated)}
-            onSubjectsRefresh={() => void refreshData()}
-            onSignOut={handleSignOut}
-          />
-        )}
+        <AnimatedPage
+          pageKey={
+            generatingQuiz
+              ? 'quiz-loading'
+              : activeQuiz
+                ? `quiz-${activeQuiz.id}`
+                : `tab-${activeTab}`
+          }
+          direction={navDirection}
+        >
+          {generatingQuiz ? (
+            <View style={styles.generatingWrap}>
+              <ActivityIndicator size="large" color={theme.brandAccentText} />
+              <Text style={[styles.generatingText, { color: theme.text }]}>
+                Préparation de votre quiz adaptatif…
+              </Text>
+            </View>
+          ) : activeQuiz ? (
+            <QuizRunnerView
+              quiz={activeQuiz}
+              theme={theme}
+              offline={isOffline}
+              onClose={() => {
+                playWhoosh();
+                setActiveQuiz(null);
+              }}
+              onCompleted={() => void refreshData()}
+              onViewRecommendations={() => {
+                setActiveQuiz(null);
+                navigateTab('progression');
+              }}
+            />
+          ) : activeTab === 'accueil' ? (
+            <DashboardView
+              data={dashboard}
+              theme={theme}
+              offline={isOffline}
+              onOpenSubject={(sid) => {
+                setSelectedSubjectId(sid);
+                const s = dashboard.subjects.find((x) => x.id === sid);
+                setSelectedCourseId(s?.courses[0]?.id || null);
+                navigateTab('cours');
+              }}
+              onOpenCapture={() => {
+                playPop();
+                setCaptureDefaultCourseId(null);
+                setCaptureOpen(true);
+              }}
+              onStartTargetedQuiz={(cid) => void handleStartQuiz(cid, [], 5)}
+              onOpenProgression={() => navigateTab('progression')}
+            />
+          ) : activeTab === 'cours' ? (
+            <CoursesView
+              subjects={dashboard.subjects}
+              selectedSubjectId={selectedSubjectId}
+              selectedCourseId={selectedCourseId}
+              theme={theme}
+              offline={isOffline}
+              masteryNodes={progression?.graphNodes || []}
+              onSelectSubject={(sid) => {
+                playTap();
+                setSelectedSubjectId(sid);
+                const s = dashboard.subjects.find((x) => x.id === sid);
+                setSelectedCourseId(s?.courses[0]?.id || null);
+              }}
+              onSelectCourse={(cid) => {
+                playTap();
+                setSelectedCourseId(cid);
+              }}
+              onOpenCapture={(cid) => {
+                playPop();
+                setCaptureDefaultCourseId(cid || null);
+                setCaptureOpen(true);
+              }}
+              onStartQuiz={(cid, weak, count) =>
+                void handleStartQuiz(cid, weak, count)
+              }
+              onAskAssistant={(cid, prefill) => {
+                setAssistantCourseId(cid);
+                setAssistantPrefill(prefill || null);
+                navigateTab('assistant');
+              }}
+              onSubjectsRefresh={() => void refreshData()}
+            />
+          ) : activeTab === 'assistant' ? (
+            <AssistantView
+              subjects={dashboard.subjects}
+              initialCourseId={assistantCourseId}
+              initialPrompt={assistantPrefill}
+              theme={theme}
+              offline={isOffline}
+              onOpenCourse={handleOpenCourseById}
+            />
+          ) : activeTab === 'progression' && progression ? (
+            <ProgressionView
+              data={progression}
+              theme={theme}
+              onStartTargetedQuiz={(cid, weak) =>
+                void handleStartQuiz(cid, weak, 5)
+              }
+              onOpenCourse={handleOpenCourseById}
+            />
+          ) : (
+            <ProfileView
+              user={user}
+              subjects={dashboard.subjects}
+              theme={theme}
+              offlineSimulated={offlineSimulated}
+              onToggleOfflineSimulated={() => {
+                playTap();
+                setOfflineSimulated((v) => !v);
+              }}
+              onUserUpdated={(updated) => setUser(updated)}
+              onSubjectsRefresh={() => void refreshData()}
+              onSignOut={handleSignOut}
+            />
+          )}
+        </AnimatedPage>
       </ScrollView>
 
       {/* Floating Pill Bottom Navigation Bar with Central + FAB */}
@@ -439,7 +493,7 @@ function MemorixShell() {
             ]}
           >
             <Pressable
-              onPress={() => setActiveTab('accueil')}
+              onPress={() => navigateTab('accueil')}
               accessibilityLabel="Accueil"
               style={styles.navItem}
             >
@@ -451,10 +505,18 @@ function MemorixShell() {
                     : theme.textMuted
                 }
               />
+              {activeTab === 'accueil' && (
+                <View
+                  style={[
+                    styles.navDot,
+                    { backgroundColor: theme.brandAccentText },
+                  ]}
+                />
+              )}
             </Pressable>
 
             <Pressable
-              onPress={() => setActiveTab('cours')}
+              onPress={() => navigateTab('cours')}
               accessibilityLabel="Cours"
               style={styles.navItem}
             >
@@ -466,12 +528,21 @@ function MemorixShell() {
                     : theme.textMuted
                 }
               />
+              {activeTab === 'cours' && (
+                <View
+                  style={[
+                    styles.navDot,
+                    { backgroundColor: theme.brandAccentText },
+                  ]}
+                />
+              )}
             </Pressable>
 
             <View style={styles.fabSlot}>
               <Pressable
                 disabled={isOffline}
                 onPress={() => {
+                  playPop();
                   setCaptureDefaultCourseId(selectedCourseId);
                   setCaptureOpen(true);
                 }}
@@ -481,7 +552,7 @@ function MemorixShell() {
                   {
                     backgroundColor: theme.brandViolet,
                     opacity: isOffline ? 0.4 : pressed ? 0.9 : 1,
-                    transform: [{ scale: pressed ? 0.94 : 1 }],
+                    transform: [{ scale: pressed ? 0.9 : 1 }],
                   },
                 ]}
               >
@@ -490,7 +561,7 @@ function MemorixShell() {
             </View>
 
             <Pressable
-              onPress={() => setActiveTab('assistant')}
+              onPress={() => navigateTab('assistant')}
               accessibilityLabel="Assistant IA"
               style={styles.navItem}
             >
@@ -502,10 +573,18 @@ function MemorixShell() {
                     : theme.textMuted
                 }
               />
+              {activeTab === 'assistant' && (
+                <View
+                  style={[
+                    styles.navDot,
+                    { backgroundColor: theme.brandAccentText },
+                  ]}
+                />
+              )}
             </Pressable>
 
             <Pressable
-              onPress={() => setActiveTab('progression')}
+              onPress={() => navigateTab('progression')}
               accessibilityLabel="Progression"
               style={styles.navItem}
             >
@@ -517,6 +596,14 @@ function MemorixShell() {
                     : theme.textMuted
                 }
               />
+              {activeTab === 'progression' && (
+                <View
+                  style={[
+                    styles.navDot,
+                    { backgroundColor: theme.brandAccentText },
+                  ]}
+                />
+              )}
             </Pressable>
           </View>
         </View>
@@ -528,12 +615,15 @@ function MemorixShell() {
         subjects={dashboard.subjects}
         defaultCourseId={captureDefaultCourseId}
         theme={theme}
-        onClose={() => setCaptureOpen(false)}
+        onClose={() => {
+          playTap();
+          setCaptureOpen(false);
+        }}
         onIngestionComplete={() => void refreshData()}
         onNavigateToAssistant={(cid) => {
           setCaptureOpen(false);
           setAssistantCourseId(cid);
-          setActiveTab('assistant');
+          navigateTab('assistant');
         }}
         onNavigateToCourse={(cid) => {
           setCaptureOpen(false);
@@ -666,6 +756,12 @@ const styles = StyleSheet.create({
     minHeight: 44,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 3,
+  },
+  navDot: {
+    width: 5,
+    height: 5,
+    borderRadius: 3,
   },
   fabSlot: {
     flex: 1,

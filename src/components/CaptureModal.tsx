@@ -14,9 +14,12 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
+import { playPop, playSuccess } from '../lib/sound';
 import type { DocumentRecord, DocumentType, Subject } from '../types/memorix';
+import { ConfettiBurst } from './Effects';
 
 interface CaptureModalProps {
   subjects: Subject[];
@@ -94,6 +97,7 @@ export function CaptureModal({
         const res = await api.documentStatus(activeDoc.id);
         setActiveDoc(res.document);
         if (res.document.indexingStatus === 'INDEXE') {
+          playSuccess();
           onIngestionComplete(res.document.courseId);
         }
       } catch {
@@ -242,11 +246,28 @@ export function CaptureModal({
   // Indexing Ready Screen ("Cours prêt !")
   if (activeDoc && activeDoc.indexingStatus === 'INDEXE') {
     return (
-      <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-        <div className="w-full max-w-md rounded-3xl bg-white dark:bg-night-surface border border-slate-200 dark:border-slate-800 p-6 flex flex-col items-center text-center gap-5">
-          <div className="w-20 h-20 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30">
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      >
+        <motion.div
+          initial={{ opacity: 0, scale: 0.88, y: 20 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.94, y: 12 }}
+          transition={{ type: 'spring', stiffness: 360, damping: 26 }}
+          className="relative overflow-hidden w-full max-w-md rounded-3xl bg-white dark:bg-night-surface border border-slate-200 dark:border-slate-800 p-6 flex flex-col items-center text-center gap-5"
+        >
+          <ConfettiBurst active={true} count={36} />
+          <motion.div
+            initial={{ scale: 0, rotate: -25 }}
+            animate={{ scale: 1, rotate: 0 }}
+            transition={{ type: 'spring', stiffness: 380, damping: 18, delay: 0.08 }}
+            className="w-20 h-20 rounded-full bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/30"
+          >
             <Check className="w-10 h-10 stroke-[3]" />
-          </div>
+          </motion.div>
           <div>
             <h2 className="text-2xl font-bold">Cours prêt !</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -255,44 +276,67 @@ export function CaptureModal({
           </div>
 
           <div className="w-full rounded-2xl bg-slate-50 dark:bg-night-card border border-slate-200 dark:border-slate-800 p-4 flex flex-col gap-3 text-left text-sm">
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
-              <span>Texte extrait</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
-              <span>Découpé en {activeDoc.chunkCount} passages</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
-              <span>Indexé pour la recherche vectorielle</span>
-            </div>
+            {[
+              'Texte extrait',
+              `Découpé en ${activeDoc.chunkCount} passages`,
+              'Indexé pour la recherche vectorielle',
+            ].map((step, i) => (
+              <motion.div
+                key={step}
+                initial={{ opacity: 0, x: -12 }}
+                animate={{ opacity: 1, x: 0 }}
+                transition={{ delay: 0.16 + i * 0.1 }}
+                className="flex items-center gap-2.5"
+              >
+                <CheckCircle2 className="w-5 h-5 text-emerald-500 shrink-0" />
+                <span>{step}</span>
+              </motion.div>
+            ))}
           </div>
 
           <div className="w-full flex flex-col gap-2.5">
-            <button
+            <motion.button
               type="button"
-              onClick={() => onNavigateToAssistant(activeDoc.courseId)}
-              className="min-h-[48px] w-full rounded-2xl bg-brand-violet hover:bg-brand-violet-hover text-white font-semibold text-sm transition-colors"
+              whileTap={{ scale: 0.97 }}
+              onClick={() => {
+                playPop();
+                onNavigateToAssistant(activeDoc.courseId);
+              }}
+              className="min-h-[48px] w-full rounded-2xl bg-brand-violet hover:bg-brand-violet-hover text-white font-semibold text-sm transition-colors btn-tactile"
             >
               Poser une question
-            </button>
-            <button
+            </motion.button>
+            <motion.button
               type="button"
-              onClick={() => onNavigateToCourse(activeDoc.courseId)}
+              whileTap={{ scale: 0.97 }}
+              onClick={() => {
+                playPop();
+                onNavigateToCourse(activeDoc.courseId);
+              }}
               className="min-h-[48px] w-full rounded-2xl border border-brand-violet text-brand-violet dark:text-brand-lilac font-semibold text-sm hover:bg-brand-violet/10 transition-colors"
             >
               Voir le cours
-            </button>
+            </motion.button>
           </div>
-        </div>
-      </div>
+        </motion.div>
+      </motion.div>
     );
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-night-surface border border-slate-200 dark:border-slate-800 p-6 flex flex-col gap-5">
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+    >
+      <motion.div
+        initial={{ opacity: 0, y: 36, scale: 0.96 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        exit={{ opacity: 0, y: 24, scale: 0.96 }}
+        transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+        className="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-white dark:bg-night-surface border border-slate-200 dark:border-slate-800 p-6 flex flex-col gap-5"
+      >
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-xl font-bold">Importer un cours</h2>
           <button
@@ -759,7 +803,7 @@ export function CaptureModal({
             </div>
           </div>
         )}
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }

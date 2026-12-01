@@ -14,9 +14,10 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react-native';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   Modal,
   Pressable,
   ScrollView,
@@ -26,6 +27,13 @@ import {
   View,
 } from 'react-native';
 import { api, loadOfflineCache } from '../lib/api';
+import {
+  playPop,
+  playSuccess,
+  playTap,
+  playWhoosh,
+  playWrong,
+} from '../lib/sound';
 import type { AppTheme } from '../theme';
 import type {
   Course,
@@ -101,8 +109,20 @@ export function CoursesView({
   const [flashcardMode, setFlashcardMode] = useState(false);
   const [cardIndex, setCardIndex] = useState(0);
   const [cardFlipped, setCardFlipped] = useState(false);
+  const flipAnim = useRef(new Animated.Value(0)).current;
   const [activeNotion, setActiveNotion] = useState<MasteryNode | null>(null);
   const [coursePickerOpen, setCoursePickerOpen] = useState(false);
+
+  const flipCardTo = (nextFlipped: boolean) => {
+    playWhoosh();
+    setCardFlipped(nextFlipped);
+    Animated.spring(flipAnim, {
+      toValue: nextFlipped ? 180 : 0,
+      stiffness: 220,
+      damping: 22,
+      useNativeDriver: true,
+    }).start();
+  };
 
   useEffect(() => {
     if (!activeCourse) return;
@@ -153,12 +173,17 @@ export function CoursesView({
   const handleReviewCard = async (confidence: FlashcardConfidence) => {
     const card = flashcards[cardIndex];
     if (!card) return;
+    if (confidence === 'acquis') playSuccess();
+    else if (confidence === 'moyen') playTap();
+    else playWrong();
+
     setFlashcards((prev) =>
       prev.map((c) => (c.id === card.id ? { ...c, confidence } : c))
     );
     if (!offline) {
       void api.reviewFlashcard(card.id, confidence).catch(() => {});
     }
+    flipAnim.setValue(0);
     setCardFlipped(false);
     setCardIndex((i) => (i + 1) % Math.max(1, flashcards.length));
   };
@@ -311,14 +336,25 @@ export function CoursesView({
     );
   }
 
-  // Flashcards Flip Mode
+  // Flashcards Flip Mode (3D Animated Flip)
   if (flashcardMode && flashcards.length > 0) {
     const currentCard = flashcards[cardIndex] || flashcards[0];
+    const frontRotate = flipAnim.interpolate({
+      inputRange: [0, 180],
+      outputRange: ['0deg', '180deg'],
+    });
+    const backRotate = flipAnim.interpolate({
+      inputRange: [0, 180],
+      outputRange: ['180deg', '360deg'],
+    });
+
     return (
       <View style={styles.container}>
         <View style={styles.rowBetween}>
           <Pressable
             onPress={() => {
+              playTap();
+              flipAnim.setValue(0);
               setFlashcardMode(false);
               setCardFlipped(false);
             }}
@@ -339,7 +375,7 @@ export function CoursesView({
         <View
           style={[
             styles.progressTrack,
-            { backgroundColor: theme.elevated, height: 6 },
+            { backgroundColor: theme.elevated, height: 8 },
           ]}
         >
           <View
@@ -353,29 +389,71 @@ export function CoursesView({
           />
         </View>
 
-        <Pressable onPress={() => setCardFlipped((f) => !f)}>
-          <LinearGradient
-            colors={['#23154B', '#13192D']}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={styles.flashcardBox}
+        <Pressable
+          onPress={() => flipCardTo(!cardFlipped)}
+          style={styles.flashcardStage}
+        >
+          {/* Front Face */}
+          <Animated.View
+            style={[
+              styles.flashcardFace,
+              {
+                transform: [{ perspective: 1000 }, { rotateY: frontRotate }],
+              },
+            ]}
           >
-            <Text style={styles.flashcardHeader}>
-              {cardFlipped ? 'Réponse' : 'Question'} · {currentCard.sourceLabel}
-            </Text>
-            <Text style={styles.flashcardMain}>
-              {cardFlipped ? currentCard.answer : currentCard.question}
-            </Text>
-            <View style={styles.rowCenterGap}>
-              <RotateCw size={14} color="#CBD5E1" />
-              <Text style={styles.flashcardHint}>Touchez pour retourner</Text>
-            </View>
-          </LinearGradient>
+            <LinearGradient
+              colors={['#23154B', '#13192D']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.flashcardBox}
+            >
+              <Text style={styles.flashcardHeader}>
+                Question · {currentCard.sourceLabel}
+              </Text>
+              <Text style={styles.flashcardMain}>{currentCard.question}</Text>
+              <View style={styles.rowCenterGap}>
+                <RotateCw size={14} color="#CBD5E1" />
+                <Text style={styles.flashcardHint}>Touchez pour retourner</Text>
+              </View>
+            </LinearGradient>
+          </Animated.View>
+
+          {/* Back Face */}
+          <Animated.View
+            style={[
+              styles.flashcardFace,
+              {
+                transform: [{ perspective: 1000 }, { rotateY: backRotate }],
+              },
+            ]}
+          >
+            <LinearGradient
+              colors={['#132F2B', '#0F1B2E']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={[
+                styles.flashcardBox,
+                { borderColor: 'rgba(16, 185, 129, 0.55)' },
+              ]}
+            >
+              <Text style={[styles.flashcardHeader, { color: '#6EE7B7' }]}>
+                Réponse · {currentCard.sourceLabel}
+              </Text>
+              <Text style={styles.flashcardMain}>{currentCard.answer}</Text>
+              <View style={styles.rowCenterGap}>
+                <RotateCw size={14} color="#A7F3D0" />
+                <Text style={styles.flashcardHint}>
+                  Évaluez votre maîtrise ci-dessous
+                </Text>
+              </View>
+            </LinearGradient>
+          </Animated.View>
         </Pressable>
 
         {!cardFlipped ? (
           <Pressable
-            onPress={() => setCardFlipped(true)}
+            onPress={() => flipCardTo(true)}
             style={[styles.fullBtn, { backgroundColor: theme.brandViolet }]}
           >
             <Text style={styles.fullBtnText}>Afficher la réponse</Text>
@@ -692,7 +770,12 @@ export function CoursesView({
               return (
                 <Pressable
                   key={t.id}
-                  onPress={() => setTab(t.id)}
+                  onPress={() => {
+                    if (tab !== t.id) {
+                      playTap();
+                      setTab(t.id);
+                    }
+                  }}
                   style={[
                     styles.segmentBtn,
                     active && { backgroundColor: theme.brandViolet },
@@ -1071,6 +1154,8 @@ export function CoursesView({
                 <Pressable
                   disabled={flashcards.length === 0}
                   onPress={() => {
+                    playPop();
+                    flipAnim.setValue(0);
                     setCardIndex(0);
                     setCardFlipped(false);
                     setFlashcardMode(true);
@@ -1450,8 +1535,21 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '500',
   },
+  flashcardStage: {
+    minHeight: 290,
+    position: 'relative',
+  },
+  flashcardFace: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backfaceVisibility: 'hidden',
+  },
   flashcardBox: {
-    minHeight: 280,
+    flex: 1,
+    minHeight: 290,
     borderRadius: 24,
     borderWidth: 1,
     borderColor: 'rgba(109, 40, 217, 0.6)',

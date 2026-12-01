@@ -8,6 +8,8 @@ import {
   Shield,
   Sun,
   User,
+  Volume2,
+  VolumeX,
   WifiOff,
 } from 'lucide-react-native';
 import React, { useState } from 'react';
@@ -20,6 +22,12 @@ import {
   View,
 } from 'react-native';
 import { api } from '../lib/api';
+import {
+  isSoundEnabled,
+  playPop,
+  playTap,
+  setSoundEnabled,
+} from '../lib/sound';
 import type { AppTheme } from '../theme';
 import type { Subject, ThemeMode, UserProfile } from '../types/memorix';
 
@@ -58,6 +66,13 @@ export function ProfileView({
     'main' | 'reminders' | 'subjects' | 'privacy'
   >('main');
   const [saving, setSaving] = useState(false);
+  const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
+
+  const handleToggleSound = (val: boolean) => {
+    setSoundOn(val);
+    setSoundEnabled(val);
+    if (val) playPop();
+  };
 
   const updatePrefs = async (patch: Partial<UserProfile>) => {
     setSaving(true);
@@ -418,7 +433,10 @@ export function ProfileView({
         ]}
       >
         <Pressable
-          onPress={() => setSection('subjects')}
+          onPress={() => {
+            playTap();
+            setSection('subjects');
+          }}
           style={[styles.listRow, { borderBottomColor: theme.border }]}
         >
           <View style={styles.rowCenterGap}>
@@ -431,7 +449,10 @@ export function ProfileView({
         </Pressable>
 
         <Pressable
-          onPress={() => setSection('reminders')}
+          onPress={() => {
+            playTap();
+            setSection('reminders');
+          }}
           style={[styles.listRow, { borderBottomColor: theme.border }]}
         >
           <View style={styles.rowCenterGap}>
@@ -519,6 +540,25 @@ export function ProfileView({
               );
             })}
           </View>
+        </View>
+
+        <View style={[styles.listRow, { borderBottomColor: theme.border }]}>
+          <View style={[styles.rowCenterGap, { flex: 1 }]}>
+            {soundOn ? (
+              <Volume2 size={17} color="#10B981" />
+            ) : (
+              <VolumeX size={17} color={theme.textMuted} />
+            )}
+            <Text style={[styles.rowLabel, { color: theme.text }]}>
+              Effets sonores
+            </Text>
+          </View>
+          <Switch
+            value={soundOn}
+            onValueChange={handleToggleSound}
+            trackColor={{ false: theme.elevated, true: '#10B981' }}
+            thumbColor="#FFFFFF"
+          />
         </View>
 
         <View style={[styles.listRow, { borderBottomColor: theme.border }]}>
