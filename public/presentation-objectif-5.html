@@ -1,0 +1,1228 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Memorix — Compte Rendu Semaine 5 (Objectif 5)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-light: #F7F5FD;
+      --bg-card: #FFFFFF;
+      --text-dark: #0F172A;
+      --text-muted: #475569;
+      --violet: #6D28D9;
+      --violet-bright: #7C3AED;
+      --lilac: #A78BFA;
+      --emerald: #16A34A;
+      --amber: #D97706;
+      --red: #DC2626;
+      --blue: #2563EB;
+      --code-bg: #0B1020;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: #090717;
+      color: var(--text-dark);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px 16px 84px;
+    }
+
+    /* Slide Viewport Container (16:9) */
+    .deck {
+      width: 100%;
+      max-width: 1200px;
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+    }
+
+    .slide {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: 20px;
+      overflow: hidden;
+      position: relative;
+      display: none;
+      flex-direction: column;
+      justify-content: space-between;
+      box-shadow: 0 25px 60px rgba(0, 0, 0, 0.45);
+    }
+
+    .slide.active {
+      display: flex;
+    }
+
+    .deck.overview-mode .slide {
+      display: flex;
+    }
+
+    /* Dark Cover / Closing Theme */
+    .slide-dark {
+      background: radial-gradient(circle at 75% 20%, #3B1278 0%, #190D42 45%, #0D0A22 100%);
+      color: #FFFFFF;
+      padding: 44px 56px 32px;
+    }
+
+    /* Light Content Theme */
+    .slide-light {
+      background: var(--bg-light);
+      color: var(--text-dark);
+      padding: 36px 52px 26px;
+    }
+
+    /* Header & Kickers */
+    .kicker {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--violet);
+      margin-bottom: 6px;
+    }
+
+    .slide-title {
+      font-size: clamp(22px, 2.5vw, 34px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--text-dark);
+    }
+
+    .pill-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 16px;
+      border-radius: 999px;
+      background: rgba(124, 58, 237, 0.28);
+      border: 1px solid rgba(167, 139, 250, 0.35);
+      color: #DDD6FE;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+
+    .cover-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .supcom-tag {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      color: rgba(255, 255, 255, 0.55);
+    }
+
+    .cover-main {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      max-width: 920px;
+    }
+
+    .cover-title {
+      font-size: clamp(32px, 4vw, 52px);
+      font-weight: 800;
+      line-height: 1.08;
+      letter-spacing: -0.025em;
+    }
+
+    .cover-sub {
+      font-size: clamp(15px, 1.5vw, 20px);
+      color: #C4B5FD;
+      font-weight: 500;
+      line-height: 1.4;
+    }
+
+    .cover-cards {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-top: 8px;
+    }
+
+    .cover-card {
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(167, 139, 250, 0.25);
+      border-radius: 14px;
+      padding: 16px 18px;
+    }
+
+    .cover-card-kicker {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      margin-bottom: 6px;
+    }
+
+    .cover-card-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #FFFFFF;
+    }
+
+    .team-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    .team-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: rgba(255, 255, 255, 0.6);
+      text-transform: uppercase;
+      margin-right: 4px;
+    }
+
+    .team-chip {
+      padding: 7px 14px;
+      border-radius: 10px;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(167, 139, 250, 0.25);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #F8FAFC;
+    }
+
+    /* Footer */
+    .slide-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-top: 12px;
+      border-top: 1px solid rgba(148, 163, 184, 0.22);
+      font-size: 12px;
+    }
+
+    .slide-dark .slide-footer {
+      border-top-color: rgba(255, 255, 255, 0.12);
+      color: rgba(255, 255, 255, 0.55);
+    }
+
+    .slide-light .slide-footer {
+      color: #64748B;
+    }
+
+    .page-num {
+      font-weight: 700;
+      color: var(--violet);
+    }
+
+    .slide-dark .page-num {
+      color: var(--lilac);
+    }
+
+    /* Grids & Cards */
+    .grid-3x2 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      flex: 1;
+      margin: 18px 0 12px;
+    }
+
+    .grid-2x2 {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px;
+      flex: 1;
+      margin: 18px 0 12px;
+    }
+
+    .split-code {
+      display: grid;
+      grid-template-columns: 0.92fr 1.28fr;
+      gap: 20px;
+      flex: 1;
+      margin: 16px 0 12px;
+      min-height: 0;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid #E2E8F0;
+      border-radius: 16px;
+      padding: 18px 20px;
+      box-shadow: 0 6px 20px rgba(15, 23, 42, 0.04);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .icon-box {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 14px;
+      color: #FFFFFF;
+      flex-shrink: 0;
+    }
+
+    .card h3 {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text-dark);
+    }
+
+    .card p, .card li {
+      font-size: 12.5px;
+      line-height: 1.48;
+      color: var(--text-muted);
+    }
+
+    .card ul {
+      padding-left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .tag-line {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--violet);
+      background: #EDE9FE;
+      padding: 5px 10px;
+      border-radius: 8px;
+      align-self: flex-start;
+    }
+
+    /* Dark Code Window */
+    .code-window {
+      background: var(--code-bg);
+      color: #E2E8F0;
+      border-radius: 16px;
+      border: 1px solid #1E293B;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 14px 30px rgba(15, 23, 42, 0.18);
+      min-height: 0;
+    }
+
+    .code-bar {
+      background: #141B33;
+      padding: 9px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .dots {
+      display: flex;
+      gap: 6px;
+    }
+
+    .dot { width: 10px; height: 10px; border-radius: 50%; }
+    .dot-r { background: #EF4444; }
+    .dot-y { background: #F59E0B; }
+    .dot-g { background: #22C55E; }
+
+    .code-filename {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11px;
+      color: #A78BFA;
+      font-weight: 600;
+    }
+
+    pre {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 11.2px;
+      line-height: 1.48;
+      padding: 14px 16px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      white-space: pre-wrap;
+      word-break: break-word;
+      flex: 1;
+    }
+
+    .kw { color: #C084FC; font-weight: 600; }
+    .fn { color: #38BDF8; }
+    .str { color: #4ADE80; }
+    .cm { color: #64748B; font-style: italic; }
+    .num { color: #FBBF24; }
+
+    /* Architecture Tier Diagram */
+    .tier-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-top: 14px;
+    }
+
+    .tier-card {
+      background: #FFFFFF;
+      border-radius: 16px;
+      padding: 16px 18px;
+      border: 1.5px solid #E2E8F0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .tier-badge {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      padding: 3px 9px;
+      border-radius: 999px;
+      align-self: flex-start;
+    }
+
+    .api-strip {
+      background: #0F172A;
+      color: #F8FAFC;
+      border-radius: 14px;
+      padding: 14px 18px;
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 10px;
+      margin-top: 12px;
+      margin-bottom: 8px;
+    }
+
+    .api-item {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(167, 139, 250, 0.25);
+      border-radius: 10px;
+      padding: 8px 10px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 10.5px;
+    }
+
+    .api-item strong {
+      display: block;
+      color: #A78BFA;
+      margin-bottom: 3px;
+    }
+
+    .step-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .step-item {
+      background: #FFFFFF;
+      border: 1px solid #E2E8F0;
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      gap: 11px;
+      align-items: flex-start;
+    }
+
+    .step-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 8px;
+      background: var(--violet);
+      color: #FFFFFF;
+      font-size: 12px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .step-item h4 {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 2px;
+    }
+
+    .step-item p {
+      font-size: 11.8px;
+      color: var(--text-muted);
+      line-height: 1.42;
+    }
+
+    /* Closing Slide */
+    .closing-center {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      gap: 18px;
+    }
+
+    .closing-icon {
+      width: 68px;
+      height: 68px;
+      border-radius: 50%;
+      background: rgba(124, 58, 237, 0.3);
+      border: 1px solid rgba(167, 139, 250, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 28px;
+    }
+
+    /* Presenter Controls Bar */
+    .controls {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(15, 23, 42, 0.94);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(167, 139, 250, 0.35);
+      border-radius: 999px;
+      padding: 8px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      z-index: 100;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+    }
+
+    .ctrl-btn {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #F8FAFC;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.15s;
+    }
+
+    .ctrl-btn:hover { background: rgba(124, 58, 237, 0.45); }
+
+    .ctrl-primary {
+      background: var(--violet-bright);
+      border-color: var(--violet-bright);
+    }
+
+    .ctrl-counter {
+      color: #CBD5E1;
+      font-size: 12px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      padding: 0 6px;
+    }
+
+    @media print {
+      @page {
+        size: 1280px 720px;
+        margin: 0;
+      }
+      body {
+        background: #FFFFFF;
+        padding: 0;
+        display: block;
+      }
+      .controls { display: none !important; }
+      .deck { max-width: none; gap: 0; }
+      pre { overflow: hidden !important; }
+      .slide {
+        display: flex !important;
+        width: 1280px;
+        height: 720px;
+        border-radius: 0;
+        box-shadow: none;
+        page-break-after: always;
+        break-after: page;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main id="deck" class="deck">
+    <!-- SLIDE 1: COVER -->
+    <section class="slide slide-dark active" data-slide="1">
+      <div class="cover-top">
+        <span class="pill-badge">⚙ COMPTE RENDU SEMAINE 5 • OBJECTIF 5</span>
+        <span class="supcom-tag">SUP'COM • 2026</span>
+      </div>
+
+      <div class="cover-main">
+        <h1 class="cover-title">Memorix : Architecture Modulaire &amp; Code Clé</h1>
+        <p class="cover-sub">
+          Présentation des différents modules de l'application et analyse détaillée du code des fonctionnalités majeures
+        </p>
+
+        <div class="cover-cards">
+          <div class="cover-card">
+            <div class="cover-card-kicker" style="color:#A78BFA;">01 • MODULES</div>
+            <div class="cover-card-title">6 blocs fonctionnels découplés</div>
+          </div>
+          <div class="cover-card">
+            <div class="cover-card-kicker" style="color:#38BDF8;">02 • PIPELINE IA</div>
+            <div class="cover-card-title">Ingestion, Qdrant &amp; RAG sourcé</div>
+          </div>
+          <div class="cover-card">
+            <div class="cover-card-kicker" style="color:#4ADE80;">03 • ÉVALUATION</div>
+            <div class="cover-card-title">Quiz QCM, Maîtrise &amp; Offline</div>
+          </div>
+        </div>
+
+        <div class="team-row">
+          <span class="team-label">Présenté par l'équipe projet :</span>
+          <span class="team-chip">Barkallah Moatez</span>
+          <span class="team-chip">Ben Daali Aziz</span>
+          <span class="team-chip">Dagdagui Mohamed Yasser</span>
+          <span class="team-chip">Kouki Mohamed</span>
+        </div>
+      </div>
+
+      <div class="slide-footer">
+        <span>Memorix Project • Objectif 5 — Modules &amp; Code Clé</span>
+        <span class="page-num">Semaine 05</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 2: 6 MODULES OVERVIEW -->
+    <section class="slide slide-light" data-slide="2">
+      <div>
+        <div class="kicker">01 • VUE D'ENSEMBLE DE L'APPLICATION</div>
+        <h2 class="slide-title">Représentation brève des 6 modules de Memorix</h2>
+      </div>
+
+      <div class="grid-3x2">
+        <article class="card">
+          <div class="card-header">
+            <div class="icon-box" style="background:#6D28D9;">01</div>
+            <h3>Authentification &amp; Profil</h3>
+          </div>
+          <p>Gestion des comptes étudiants (Licence, Master, Alternance), hachage bcrypt, sessions JWT (7j) et préférences (thème, rappels).</p>
+          <span class="tag-line">server/auth.ts • AuthViews.tsx</span>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div class="icon-box" style="background:#2563EB;">02</div>
+            <h3>Gestion Documentaire</h3>
+          </div>
+          <p>Hiérarchie Matière → Cours → Documents avec suivi d'état temps réel (EN_ATTENTE, EN_COURS, INDEXE, ERREUR) et reprise.</p>
+          <span class="tag-line">server/store.ts • CoursesView.tsx</span>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div class="icon-box" style="background:#D97706;">03</div>
+            <h3>Capture Multimodale</h3>
+          </div>
+          <p>Import PDF natif (unpdf / PyMuPDF), scan caméra OCR via Gemini Vision et dictée/notes vocales transcrites automatiquement.</p>
+          <span class="tag-line">CaptureModal.tsx • server/gemini.ts</span>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div class="icon-box" style="background:#0EA5E9;">04</div>
+            <h3>Indexation &amp; RAG Sourcé</h3>
+          </div>
+          <p>Découpage par page, embeddings 1536d/Qdrant, recherche cosinus filtrée par utilisateur et garde-fou anti-hallucination.</p>
+          <span class="tag-line">server/vector.ts • AssistantView.tsx</span>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div class="icon-box" style="background:#16A34A;">05</div>
+            <h3>Quiz QCM &amp; Flashcards</h3>
+          </div>
+          <p>Génération de QCM en JSON strict, correction immédiate avec citation de page, et fiches recto/verso à auto-évaluation.</p>
+          <span class="tag-line">QuizRunnerView.tsx • CoursesView.tsx</span>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div class="icon-box" style="background:#DC2626;">06</div>
+            <h3>Maîtrise, Graphe &amp; Offline</h3>
+          </div>
+          <p>Recalcul pondéré du taux de maîtrise, graphe de dépendances interactif, recommandations ciblées et cache hors-ligne.</p>
+          <span class="tag-line">ProgressionView.tsx • src/lib/api.ts</span>
+        </article>
+      </div>
+
+      <div class="slide-footer">
+        <span>Memorix • Architecture modulaire &amp; implémentation</span>
+        <span class="page-num">2</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 3: ARCHITECTURE & API CONTRACT -->
+    <section class="slide slide-light" data-slide="3">
+      <div>
+        <div class="kicker">01 • ARCHITECTURE SYSTÈME &amp; FLUX</div>
+        <h2 class="slide-title">Communication entre Client, API &amp; Moteur Vectoriel</h2>
+      </div>
+
+      <div class="tier-grid">
+        <div class="tier-card" style="border-color:#A78BFA;">
+          <span class="tier-badge" style="background:#EDE9FE; color:#5B21B6;">TIER 1 • CLIENT</span>
+          <h3 style="font-size:16px; font-weight:800;">React / React Native + Expo</h3>
+          <p style="font-size:12.5px; color:#475569;">Design « Study Night » (sombre/clair), capture caméra/micro, lecteur RAG avec pastilles cliquables et cache local hors-ligne.</p>
+        </div>
+
+        <div class="tier-card" style="border-color:#38BDF8;">
+          <span class="tier-badge" style="background:#E0F2FE; color:#0369A1;">TIER 2 • BACKEND API</span>
+          <h3 style="font-size:16px; font-weight:800;">Express TS / FastAPI Async</h3>
+          <p style="font-size:12.5px; color:#475569;">Passerelle REST sécurisée par JWT Bearer, file d'ingestion asynchrone (202 Accepted) et orchestration structurée Gemini.</p>
+        </div>
+
+        <div class="tier-card" style="border-color:#4ADE80;">
+          <span class="tier-badge" style="background:#DCFCE7; color:#15803D;">TIER 3 • DATA &amp; IA</span>
+          <h3 style="font-size:16px; font-weight:800;">PostgreSQL + Qdrant + Gemini</h3>
+          <p style="font-size:12.5px; color:#475569;">Persistance relationnelle (cours, quiz, maîtrise), vecteurs filtrés dans Qdrant et inférence <code style="font-family:JetBrains Mono;">gemini-4-hydrogen</code>.</p>
+        </div>
+      </div>
+
+      <div class="api-strip">
+        <div class="api-item"><strong>POST /auth/login</strong>JWT Bearer 7j + profil</div>
+        <div class="api-item"><strong>POST /documents/upload</strong>202 Accepted + tâche</div>
+        <div class="api-item"><strong>POST /rag/ask</strong>Top-K Qdrant + citations</div>
+        <div class="api-item"><strong>POST /quiz/generate</strong>QCM JSON sur mesures</div>
+        <div class="api-item"><strong>POST /quiz/:id/submit</strong>Score + graphe maîtrise</div>
+      </div>
+
+      <div class="card" style="padding:12px 18px; flex-direction:row; align-items:center; justify-content:space-between;">
+        <span style="font-size:12.5px; font-weight:700;">Principe d'isolation :</span>
+        <span style="font-size:12.5px; color:#475569;">La clé <code style="font-family:JetBrains Mono; color:#6D28D9;">GEMINI_API_KEY</code> reste strictement côté serveur ; chaque vecteur porte <code style="font-family:JetBrains Mono; color:#6D28D9;">(userId, courseId)</code>.</span>
+      </div>
+
+      <div class="slide-footer">
+        <span>Memorix • Architecture modulaire &amp; implémentation</span>
+        <span class="page-num">3</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 4: CODE DETAIL 1 - ASYNC MULTIMODAL INGESTION -->
+    <section class="slide slide-light" data-slide="4">
+      <div>
+        <div class="kicker">02 • CODE CLÉ 1 / 5 • INGESTION MULTIMODALE ASYNCHRONE</div>
+        <h2 class="slide-title">Pipeline non-bloquant : PDF, Caméra OCR &amp; Audio STT</h2>
+      </div>
+
+      <div class="split-code">
+        <div class="step-list">
+          <div class="step-item">
+            <div class="step-num">1</div>
+            <div>
+              <h4>Réponse immédiate 202 Accepted</h4>
+              <p>L'endpoint enregistre le document en statut <code>EN_ATTENTE</code> et retourne un <code>taskId</code> sans bloquer l'application mobile.</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">2</div>
+            <div>
+              <h4>Extraction adaptée au média</h4>
+              <p>PDF via <code>unpdf</code> (avec bascule Gemini Vision si PDF scanné), photo via OCR structuré et audio via <code>gemini-3.5-transcribe</code>.</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">3</div>
+            <div>
+              <h4>Gestion explicite des erreurs</h4>
+              <p>Une photo floue bascule le statut vers <code>ERREUR</code> avec un message clair et un bouton de reprise directe.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="code-window">
+          <div class="code-bar">
+            <div class="dots"><span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span></div>
+            <span class="code-filename">server/routes.ts — runAsyncIngestion()</span>
+          </div>
+<pre><span class="kw">async function</span> <span class="fn">runAsyncIngestion</span>(userId, subjectId, courseId, docId, raw, chapter) {
+  doc.indexingStatus = <span class="str">'EN_COURS'</span>;
+  <span class="kw">let</span> pages: string[] = [];
+
+  <span class="kw">if</span> (raw.docType === <span class="str">'PDF_NATIF'</span>) {
+    <span class="kw">const</span> pdf = <span class="kw">await</span> <span class="fn">extractText</span>(<span class="kw">new</span> Uint8Array(buf), { mergePages: <span class="kw">false</span> });
+    pages = Array.isArray(pdf.text) ? pdf.text : [String(pdf.text ?? <span class="str">''</span>)];
+    <span class="kw">if</span> (pages.join(<span class="str">''</span>).trim().length &lt; <span class="num">25</span>)
+      pages = <span class="kw">await</span> <span class="fn">extractTextFromPdfWithGemini</span>(raw.bufferBase64);
+  } <span class="kw">else if</span> (raw.docType === <span class="str">'IMAGE_OCR'</span>) {
+    <span class="kw">const</span> ocr = <span class="kw">await</span> <span class="fn">extractTextFromImage</span>(raw.bufferBase64, raw.mimeType);
+    <span class="kw">if</span> (ocr.unreadable) <span class="kw">throw new</span> Error(ocr.reason || <span class="str">'Photo illisible'</span>);
+    pages = [ocr.text];
+  } <span class="kw">else</span> {
+    pages = [<span class="kw">await</span> <span class="fn">transcribeAudioNote</span>(raw.bufferBase64, raw.mimeType)];
+  }
+
+  <span class="kw">const</span> rawChunks = <span class="fn">chunkTextByPages</span>(pages);
+  <span class="kw">for</span> (<span class="kw">const</span> c <span class="kw">of</span> rawChunks) {
+    <span class="kw">const</span> embedding = <span class="kw">await</span> <span class="fn">embedText</span>(c.textContent); <span class="cm">// gemini-embedding-2</span>
+    newChunks.push({ documentId: doc.id, courseId, userId, ...c, embedding });
+  }
+  <span class="kw">await</span> <span class="fn">syncChunksToQdrantIfConfigured</span>(newChunks);
+  doc.indexingStatus = <span class="str">'INDEXE'</span>;
+}</pre>
+        </div>
+      </div>
+
+      <div class="slide-footer">
+        <span>Memorix • Architecture modulaire &amp; implémentation</span>
+        <span class="page-num">4</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 5: CODE DETAIL 2 - CHUNKING & QDRANT VECTOR SEARCH -->
+    <section class="slide slide-light" data-slide="5">
+      <div>
+        <div class="kicker">02 • CODE CLÉ 2 / 5 • DÉCOUPAGE &amp; RECHERCHE VECTORIELLE</div>
+        <h2 class="slide-title">Chunking par page, Similarité Cosinus &amp; Filtrage Qdrant</h2>
+      </div>
+
+      <div class="split-code">
+        <div class="step-list">
+          <div class="step-item">
+            <div class="step-num">1</div>
+            <div>
+              <h4>Préservation du numéro de page</h4>
+              <p>Chaque chunk conserve <code>pageNumber</code> et <code>chapterLabel</code> pour produire des pastilles exactes (ex. <em>Chap. 3 • p.12</em>).</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">2</div>
+            <div>
+              <h4>Fenêtre glissante avec recouvrement</h4>
+              <p>Blocs de <code>750</code> caractères avec un chevauchement de <code>120</code> caractères afin de ne jamais couper une définition au milieu.</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">3</div>
+            <div>
+              <h4>Filtrage multi-tenant Qdrant</h4>
+              <p>Les requêtes Qdrant imposent un filtre <code>must</code> sur <code>user_id</code> et <code>course_id</code> avant le calcul cosinus.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="code-window">
+          <div class="code-bar">
+            <div class="dots"><span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span></div>
+            <span class="code-filename">server/vector.ts &amp; backend/app/gemini_qdrant.py</span>
+          </div>
+<pre><span class="kw">export function</span> <span class="fn">chunkTextByPages</span>(pages: string[], maxLen = <span class="num">750</span>, overlap = <span class="num">120</span>) {
+  <span class="kw">const</span> chunks = [];
+  pages.<span class="fn">forEach</span>((rawPage, idx) =&gt; {
+    <span class="kw">const</span> text = rawPage.replace(<span class="str">/\s+/g</span>, <span class="str">' '</span>).trim();
+    <span class="kw">let</span> start = <span class="num">0</span>;
+    <span class="kw">while</span> (start &lt; text.length) {
+      <span class="kw">const</span> end = Math.min(text.length, start + maxLen);
+      chunks.push({ pageNumber: idx + <span class="num">1</span>, textContent: text.slice(start, end) });
+      <span class="kw">if</span> (end &gt;= text.length) <span class="kw">break</span>;
+      start = Math.max(<span class="num">0</span>, end - overlap);
+    }
+  });
+  <span class="kw">return</span> chunks;
+}
+
+<span class="cm"># Recherche filtrée dans Qdrant (FastAPI)</span>
+hits = qdrant.<span class="fn">query_points</span>(
+  collection_name=<span class="str">"memorix_chunks"</span>,
+  query=<span class="fn">embed_text</span>(question),
+  query_filter=Filter(must=[
+    FieldCondition(key=<span class="str">"user_id"</span>, match=MatchValue(value=user_id)),
+    FieldCondition(key=<span class="str">"course_id"</span>, match=MatchValue(value=course_id)),
+  ]),
+  limit=<span class="num">5</span>
+).points</pre>
+        </div>
+      </div>
+
+      <div class="slide-footer">
+        <span>Memorix • Architecture modulaire &amp; implémentation</span>
+        <span class="page-num">5</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 6: CODE DETAIL 3 - RAG & ANTI-HALLUCINATION -->
+    <section class="slide slide-light" data-slide="6">
+      <div>
+        <div class="kicker">02 • CODE CLÉ 3 / 5 • ASSISTANT IA &amp; FIABILITÉ</div>
+        <h2 class="slide-title">RAG Sourcé &amp; Double Verrou Anti-Hallucination</h2>
+      </div>
+
+      <div class="split-code">
+        <div class="step-list">
+          <div class="step-item">
+            <div class="step-num">1</div>
+            <div>
+              <h4>Verrou 1 — Seuil de similarité cosinus</h4>
+              <p>Si le meilleur passage récupéré a un score inférieur à <code>0.38</code>, le backend court-circuite l'appel LLM et affiche la carte ambre.</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">2</div>
+            <div>
+              <h4>Verrou 2 — Vérification des citations</h4>
+              <p>Le modèle retourne un JSON strict (<code>outOfScope</code>, <code>answer</code>, <code>citedChunkIds</code>). Chaque ID cité est validé contre les passages réels.</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">3</div>
+            <div>
+              <h4>Traçabilité en un appui</h4>
+              <p>Chaque citation ouvre l'écran <em>Source citée</em> avec le passage surligné et le score de pertinence.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="code-window">
+          <div class="code-bar">
+            <div class="dots"><span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span></div>
+            <span class="code-filename">server/gemini.ts — answerGroundedQuestion()</span>
+          </div>
+<pre><span class="kw">const</span> topK = <span class="fn">rankChunks</span>(question, queryEmbedding, scopedChunks, <span class="num">5</span>);
+<span class="kw">if</span> ((topK[<span class="num">0</span>]?.score ?? <span class="num">0</span>) &lt; <span class="num">0.38</span>) {
+  <span class="kw">return</span> { outOfScope: <span class="kw">true</span>, answer: <span class="str">"Pas d'information dans vos cours."</span> };
+}
+
+<span class="kw">const</span> response = <span class="kw">await</span> ai.models.<span class="fn">generateContent</span>({
+  model: <span class="str">'gemini-4-hydrogen'</span>,
+  contents: <span class="str">`Question : ${question}\nPassages :\n${contextBlock}`</span>,
+  config: {
+    systemInstruction: <span class="str">"Réponds UNIQUEMENT à partir des passages fournis..."</span>,
+    responseMimeType: <span class="str">'application/json'</span>,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        outOfScope: { type: Type.BOOLEAN },
+        answer: { type: Type.STRING },
+        citedChunkIds: { type: Type.ARRAY, items: { type: Type.STRING } }
+      }
+    }
+  }
+});
+
+<span class="kw">const</span> validIds = <span class="kw">new</span> Set(chunks.map(c =&gt; c.id));
+<span class="kw">const</span> verified = (parsed.citedChunkIds ?? []).filter(id =&gt; validIds.has(id));</pre>
+        </div>
+      </div>
+
+      <div class="slide-footer">
+        <span>Memorix • Architecture modulaire &amp; implémentation</span>
+        <span class="page-num">6</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 7: CODE DETAIL 4 - QUIZ & MASTERY UPDATE -->
+    <section class="slide slide-light" data-slide="7">
+      <div>
+        <div class="kicker">02 • CODE CLÉ 4 / 5 • QUIZ ADAPTATIFS &amp; MAÎTRISE</div>
+        <h2 class="slide-title">Génération QCM Structurée &amp; Calcul des Lacunes</h2>
+      </div>
+
+      <div class="split-code">
+        <div class="step-list">
+          <div class="step-item">
+            <div class="step-num">1</div>
+            <div>
+              <h4>Quiz ciblé sur les notions faibles</h4>
+              <p><code>generateQuizWithGemini</code> injecte les <code>weakNotions</code> dans le prompt et impose 4 options, l'index juste, la source et l'explication.</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">2</div>
+            <div>
+              <h4>Moyenne pondérée par récence</h4>
+              <p>À la soumission, le taux de la matière est actualisé selon <code>0.65 × ancien + 0.35 × scoreQuiz</code> puis propagé au score global.</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">3</div>
+            <div>
+              <h4>Mise à jour du Graphe de maîtrise</h4>
+              <p>Chaque erreur abaisse le nœud de notion concerné et déclenche de nouvelles recommandations priorisées.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="code-window">
+          <div class="code-bar">
+            <div class="dots"><span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span></div>
+            <span class="code-filename">server/routes.ts — POST /api/quiz/:quizId/submit</span>
+          </div>
+<pre><span class="kw">const</span> weakSet = <span class="kw">new</span> Set&lt;string&gt;();
+<span class="kw">const</span> corrections = quiz.questions.<span class="fn">map</span>((q) =&gt; {
+  <span class="kw">const</span> isCorrect = (answers[q.id] ?? -<span class="num">1</span>) === q.correctIndex;
+  <span class="kw">if</span> (isCorrect) correctCount += <span class="num">1</span>;
+  <span class="kw">else if</span> (q.notionTag) weakSet.add(q.notionTag);
+  <span class="kw">return</span> { questionId: q.id, isCorrect, explanation: q.explanation, ...q };
+});
+
+<span class="kw">const</span> scorePct = Math.round((correctCount / quiz.questions.length) * <span class="num">100</span>);
+subject.masteryRate = Math.round(subject.masteryRate * <span class="num">0.65</span> + scorePct * <span class="num">0.35</span>);
+
+store.state.masteryNodes.<span class="fn">forEach</span>((node) =&gt; {
+  <span class="kw">if</span> (missed(node)) node.masteryPercent = Math.max(<span class="num">25</span>, node.masteryPercent - <span class="num">12</span>);
+  <span class="kw">else if</span> (hit(node)) node.masteryPercent = Math.min(<span class="num">98</span>, node.masteryPercent + <span class="num">8</span>);
+  node.level = node.masteryPercent &gt;= <span class="num">80</span> ? <span class="str">'maitrise'</span>
+             : node.masteryPercent &gt;= <span class="num">55</span> ? <span class="str">'moyen'</span> : <span class="str">'faible'</span>;
+});
+
+quiz.recommendations = <span class="kw">await</span> <span class="fn">generateRecommendationsWithGemini</span>(weakNotions, courseId);
+store.<span class="fn">recalculateMastery</span>(userId);</pre>
+        </div>
+      </div>
+
+      <div class="slide-footer">
+        <span>Memorix • Architecture modulaire &amp; implémentation</span>
+        <span class="page-num">7</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 8: CODE DETAIL 5 - OFFLINE CACHE & INTERACTIVE GRAPH UI -->
+    <section class="slide slide-light" data-slide="8">
+      <div>
+        <div class="kicker">02 • CODE CLÉ 5 / 5 • UX RÉACTIVE &amp; MODE HORS CONNEXION</div>
+        <h2 class="slide-title">Cache Client Résilient &amp; Graphe de Dépendances SVG</h2>
+      </div>
+
+      <div class="split-code">
+        <div class="step-list">
+          <div class="step-item">
+            <div class="step-num">1</div>
+            <div>
+              <h4>Consultation et Quiz hors-ligne</h4>
+              <p>Chaque appel réussi met à jour <code>memorix_offline_cache_v1</code> : dans les transports, l'étudiant consulte ses cours et joue aux quiz en cache.</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">2</div>
+            <div>
+              <h4>Feedback immédiat accessible</h4>
+              <p>Chaque état (Indexé, Maîtrisé, Hors connexion) associe couleur, icône et libellé texte pour respecter WCAG AA.</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <div class="step-num">3</div>
+            <div>
+              <h4>Graphe de maîtrise calculé par niveau</h4>
+              <p>Les nœuds et courbes de Bézier SVG s'organisent automatiquement selon l'attribut <code>tier</code> et les <code>parentIds</code>.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="code-window">
+          <div class="code-bar">
+            <div class="dots"><span class="dot dot-r"></span><span class="dot dot-y"></span><span class="dot dot-g"></span></div>
+            <span class="code-filename">src/lib/api.ts &amp; ProgressionView.tsx</span>
+          </div>
+<pre><span class="cm">// Persistance automatique hors-ligne lors des appels API</span>
+<span class="kw">async</span> <span class="fn">generateQuiz</span>(payload: { courseId: string; count?: number }) {
+  <span class="kw">const</span> data = <span class="kw">await</span> <span class="fn">apiFetch</span>(<span class="str">'/api/quiz/generate'</span>, { method: <span class="str">'POST'</span>, ... });
+  <span class="kw">const</span> existing = <span class="fn">loadOfflineCache</span>().cachedQuizzes || [];
+  <span class="fn">saveOfflineCache</span>({ cachedQuizzes: [data.quiz, ...existing].slice(<span class="num">0</span>, <span class="num">6</span>) });
+  <span class="kw">return</span> data;
+}
+
+<span class="cm">// Rendu SVG des dépendances du graphe de maîtrise</span>
+data.graphNodes.<span class="fn">map</span>((node) =&gt;
+  node.parentIds.<span class="fn">map</span>((pid) =&gt; {
+    <span class="kw">const</span> p = nodePositions.get(pid);
+    <span class="kw">const</span> c = nodePositions.get(node.id);
+    <span class="kw">return</span> &lt;path
+      d={<span class="str">`M ${p.x} ${p.y+18} C ${p.x} ${p.y+44}, ${c.x} ${c.y-44}, ${c.x} ${c.y-18}`</span>}
+      strokeDasharray={node.level === <span class="str">'faible'</span> ? <span class="str">'4 3'</span> : undefined}
+    /&gt;;
+  })
+);</pre>
+        </div>
+      </div>
+
+      <div class="slide-footer">
+        <span>Memorix • Architecture modulaire &amp; implémentation</span>
+        <span class="page-num">8</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 9: SYNTHESIS & QUALITY -->
+    <section class="slide slide-light" data-slide="9">
+      <div>
+        <div class="kicker">03 • SYNTHÈSE TECHNIQUE &amp; QUALITÉ</div>
+        <h2 class="slide-title">Garanties de sécurité, fiabilité IA et portabilité</h2>
+      </div>
+
+      <div class="grid-2x2">
+        <article class="card">
+          <div class="card-header">
+            <div class="icon-box" style="background:#6D28D9;">🔒</div>
+            <h3>Sécurité &amp; Cloisonnement</h3>
+          </div>
+          <ul>
+            <li>Authentification JWT signée et hachage bcrypt des mots de passe.</li>
+            <li>Zéro clé API exposée côté client : tous les appels Gemini transitent par le serveur.</li>
+            <li>Filtrage systématique par <code>userId</code> sur PostgreSQL et Qdrant.</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div class="icon-box" style="background:#16A34A;">✓</div>
+            <h3>Fiabilité &amp; Zéro Hallucination</h3>
+          </div>
+          <ul>
+            <li>Double contrôle : seuil cosinus <code>0.38</code> + vérification des IDs de passages cités.</li>
+            <li>Sorties IA contraintes par <code>responseSchema</code> JSON pour quiz, résumés et OCR.</li>
+            <li>Validation TypeScript stricte (<code>tsc --noEmit</code>) et build Vite vérifié.</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div class="icon-box" style="background:#2563EB;">◐</div>
+            <h3>Ergonomie « Study Night »</h3>
+          </div>
+          <ul>
+            <li>Police unique Plus Jakarta Sans, chiffres tabulaires et contraste WCAG AA.</li>
+            <li>Double thème sombre/clair synchronisé et zones tactiles ≥ 44 px.</li>
+            <li>États toujours doublés d'une icône et d'un texte (accessibilité daltonisme).</li>
+          </ul>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <div class="icon-box" style="background:#D97706;">⚡</div>
+            <h3>Déploiement Hybride Prêt</h3>
+          </div>
+          <ul>
+            <li>Application web complète exécutable immédiatement (Express + React + Vite).</li>
+            <li>Pile Docker Compose prête pour production locale : PostgreSQL 16 + Qdrant + FastAPI.</li>
+            <li>Socle mobile React Native Expo partageant les mêmes contrats REST et tokens.</li>
+          </ul>
+        </article>
+      </div>
+
+      <div class="slide-footer">
+        <span>Memorix • Architecture modulaire &amp; implémentation</span>
+        <span class="page-num">9</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 10: CLOSING -->
+    <section class="slide slide-dark" data-slide="10">
+      <div class="cover-top">
+        <span class="supcom-tag" style="color:#A78BFA; font-weight:700;">SUP'COM • MEMORIX</span>
+        <span class="supcom-tag">COMPTE RENDU SEMAINE 5</span>
+      </div>
+
+      <div class="closing-center">
+        <div class="closing-icon">💬</div>
+        <h2 class="cover-title" style="font-size:44px;">Merci pour votre attention !</h2>
+        <p class="cover-sub">Avez-vous des questions sur nos modules et le détail de notre code ?</p>
+        <div class="team-row" style="justify-content:center; margin-top:14px;">
+          <span class="team-chip">Barkallah Moatez</span>
+          <span class="team-chip">Ben Daali Aziz</span>
+          <span class="team-chip">Dagdagui Mohamed Yasser</span>
+          <span class="team-chip">Kouki Mohamed</span>
+        </div>
+      </div>
+
+      <div class="slide-footer">
+        <span>Memorix Project • Objectif 5 — Modules &amp; Code Clé</span>
+        <span class="page-num">Semaine 05</span>
+      </div>
+    </section>
+  </main>
+
+  <nav class="controls" aria-label="Contrôles de présentation">
+    <button type="button" class="ctrl-btn" id="prevBtn">← Précédent</button>
+    <span class="ctrl-counter" id="counter">1 / 10</span>
+    <button type="button" class="ctrl-btn" id="nextBtn">Suivant →</button>
+    <button type="button" class="ctrl-btn" id="overviewBtn">Vue grille</button>
+    <button type="button" class="ctrl-btn ctrl-primary" id="printBtn">Exporter en PDF</button>
+  </nav>
+
+  <script>
+    const deck = document.getElementById('deck');
+    const slides = Array.from(document.querySelectorAll('.slide'));
+    const counter = document.getElementById('counter');
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+    const overviewBtn = document.getElementById('overviewBtn');
+    const printBtn = document.getElementById('printBtn');
+    let current = 0;
+
+    function showSlide(index) {
+      current = (index + slides.length) % slides.length;
+      slides.forEach((s, i) => s.classList.toggle('active', i === current));
+      counter.textContent = `${current + 1} / ${slides.length}`;
+    }
+
+    prevBtn.addEventListener('click', () => {
+      deck.classList.remove('overview-mode');
+      showSlide(current - 1);
+    });
+
+    nextBtn.addEventListener('click', () => {
+      deck.classList.remove('overview-mode');
+      showSlide(current + 1);
+    });
+
+    overviewBtn.addEventListener('click', () => {
+      const isOverview = deck.classList.toggle('overview-mode');
+      overviewBtn.textContent = isOverview ? 'Vue diapo' : 'Vue grille';
+    });
+
+    printBtn.addEventListener('click', () => {
+      window.print();
+    });
+
+    slides.forEach((s, i) => {
+      s.addEventListener('click', () => {
+        if (deck.classList.contains('overview-mode')) {
+          deck.classList.remove('overview-mode');
+          overviewBtn.textContent = 'Vue grille';
+          showSlide(i);
+        }
+      });
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowRight' || e.key === ' ') {
+        e.preventDefault();
+        deck.classList.remove('overview-mode');
+        showSlide(current + 1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        deck.classList.remove('overview-mode');
+        showSlide(current - 1);
+      }
+    });
+  </script>
+</body>
+</html>

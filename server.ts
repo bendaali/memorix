@@ -9,6 +9,17 @@ async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
+  app.use((req, res, next) => {
+    res.header('Access-Control-Allow-Origin', req.headers.origin || '*');
+    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '15mb' }));
   app.use(express.urlencoded({ extended: true }));
 
@@ -17,6 +28,17 @@ async function startServer() {
   });
 
   app.use('/api', createApiRouter());
+
+  app.get('/presentation-objectif-5.html', (_req, res) => {
+    const publicPath = path.resolve(process.cwd(), 'public', 'presentation-objectif-5.html');
+    const distPath = path.resolve(process.cwd(), 'dist', 'presentation-objectif-5.html');
+    const target = fs.existsSync(publicPath) ? publicPath : distPath;
+    if (fs.existsSync(target)) {
+      res.sendFile(target);
+      return;
+    }
+    res.status(404).send('Presentation not found');
+  });
 
   const distDir = path.resolve(process.cwd(), 'dist');
   const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(distDir);

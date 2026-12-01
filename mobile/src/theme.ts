@@ -1,0 +1,15 @@
+export const STUDY_NIGHT = {
+  background: '#0F172A',
+  surface: '#1E293B',
+  surfaceAlt: '#162033',
+  border: '#334155',
+  primary: '#6D28D9',
+  primaryBright: '#7C3AED',
+  lilac: '#A78BFA',
+  success: '#16A34A',
+  warning: '#D97706',
+  danger: '#DC2626',
+  info: '#38BDF8',
+  text: '#F8FAFC',
+  textMuted: '#94A3B8',
+};
