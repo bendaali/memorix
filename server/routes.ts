@@ -19,7 +19,9 @@ import type {
 } from '../src/types/memorix.ts';
 import { requireAuth, signToken, type AuthenticatedRequest } from './auth.ts';
 import {
+  GeminiConfigError,
   answerGroundedQuestion,
+  assertGeminiConfigured,
   embedText,
   extractTextFromImage,
   extractTextFromPdfWithGemini,
@@ -27,6 +29,7 @@ import {
   generateFlashcardsWithGemini,
   generateQuizWithGemini,
   generateRecommendationsWithGemini,
+  isGeminiConfigured,
   transcribeAudioNote,
 } from './gemini.ts';
 import { store } from './store.ts';
@@ -47,6 +50,16 @@ const upload = multer({
 });
 
 const RAG_SIMILARITY_THRESHOLD = 0.38;
+
+function sendGeminiError(res: Response, err: unknown, fallbackMessage: string): void {
+  if (err instanceof GeminiConfigError) {
+    res.status(err.statusCode).json({ error: err.message });
+    return;
+  }
+  res.status(502).json({
+    error: (err as Error)?.message || fallbackMessage,
+  });
+}
 
 interface StoredRawUpload {
   bufferBase64: string;
@@ -131,13 +144,19 @@ async function runAsyncIngestion(
     store.persist();
 
     const newChunks: ChunkVectorRecord[] = [];
+    const geminiReady = isGeminiConfigured();
     for (let i = 0; i < rawChunks.length; i++) {
       const c = rawChunks[i];
       let embedding: number[] | undefined;
-      try {
-        embedding = await embedText(c.textContent);
-      } catch (err) {
-        console.warn('[Ingest] Embedding skipped for chunk:', (err as Error).message);
+      if (geminiReady) {
+        try {
+          embedding = await embedText(c.textContent);
+        } catch (err) {
+          if (err instanceof GeminiConfigError) {
+            break;
+          }
+          console.warn('[Ingest] Embedding skipped for chunk:', (err as Error).message);
+        }
       }
       newChunks.push({
         id: `chunk-${doc.id}-${i}-${Date.now()}`,
@@ -149,6 +168,21 @@ async function runAsyncIngestion(
         pageNumber: c.pageNumber,
         textContent: c.textContent,
         embedding,
+      });
+    }
+
+    // Ensure all chunks are added even if embedding stopped early due to invalid key
+    for (let i = newChunks.length; i < rawChunks.length; i++) {
+      const c = rawChunks[i];
+      newChunks.push({
+        id: `chunk-${doc.id}-${i}-${Date.now()}`,
+        documentId: doc.id,
+        courseId,
+        userId,
+        docName: doc.filename,
+        chapterLabel,
+        pageNumber: c.pageNumber,
+        textContent: c.textContent,
       });
     }
 
@@ -168,7 +202,7 @@ async function runAsyncIngestion(
       .map((c) => c.textContent)
       .join('\n\n');
 
-    if (allCourseChunks) {
+    if (allCourseChunks && geminiReady) {
       try {
         const sum = await generateCourseSummaryWithGemini(course.title, allCourseChunks);
         course.summary = {
@@ -196,7 +230,9 @@ async function runAsyncIngestion(
         }
         store.persist();
       } catch (err) {
-        console.warn('[Ingest] Post-index summary skipped:', (err as Error).message);
+        if (!(err instanceof GeminiConfigError)) {
+          console.warn('[Ingest] Post-index summary skipped:', (err as Error).message);
+        }
       }
     }
   } catch (err) {
@@ -499,9 +535,7 @@ export function createApiRouter(): Router {
         store.persist();
         res.json({ summary: found.course.summary });
       } catch (err) {
-        res.status(502).json({
-          error: (err as Error).message || 'Erreur lors de la synthèse IA.',
-        });
+        sendGeminiError(res, err, 'Erreur lors de la synthèse IA.');
       }
     }
   );
@@ -670,9 +704,7 @@ export function createApiRouter(): Router {
         );
         res.json({ text });
       } catch (err) {
-        res.status(502).json({
-          error: (err as Error).message || 'Erreur de transcription audio.',
-        });
+        sendGeminiError(res, err, 'Erreur de transcription audio.');
       }
     }
   );
@@ -728,18 +760,34 @@ export function createApiRouter(): Router {
       }
 
       try {
+        assertGeminiConfigured();
+
         let queryEmbedding: number[] | null = null;
         try {
           queryEmbedding = await embedText(question.trim());
-          // Lazily compute missing embeddings on scoped chunks for accurate cosine ranking
-          for (const chunk of scopedChunks) {
-            if (!chunk.embedding || chunk.embedding.length === 0) {
-              chunk.embedding = await embedText(chunk.textContent);
-            }
+          // Lazily compute missing embeddings on scoped chunks in small batches
+          const missing = scopedChunks.filter(
+            (chunk) => !chunk.embedding || chunk.embedding.length === 0
+          );
+          for (let i = 0; i < missing.length; i += 3) {
+            const batch = missing.slice(i, i + 3);
+            await Promise.all(
+              batch.map(async (chunk) => {
+                chunk.embedding = await embedText(chunk.textContent);
+              })
+            );
           }
-          store.persist();
+          if (missing.length > 0) {
+            store.persist();
+          }
         } catch (embedErr) {
-          console.warn('[RAG] Query embedding failed, using lexical fallback:', (embedErr as Error).message);
+          if (embedErr instanceof GeminiConfigError) {
+            throw embedErr;
+          }
+          console.warn(
+            '[RAG] Query embedding transient error, using lexical fallback:',
+            (embedErr as Error).message
+          );
         }
 
         const topK = rankChunks(question.trim(), queryEmbedding, scopedChunks, 5);
@@ -808,11 +856,11 @@ export function createApiRouter(): Router {
         store.persist();
         res.json({ session });
       } catch (err) {
-        res.status(502).json({
-          error:
-            (err as Error).message ||
-            "Erreur lors de l'interrogation de l'assistant RAG.",
-        });
+        sendGeminiError(
+          res,
+          err,
+          "Erreur lors de l'interrogation de l'assistant RAG."
+        );
       }
     }
   );
@@ -851,10 +899,12 @@ export function createApiRouter(): Router {
     const userChunks = store.state.chunks.filter((c) => c.userId === userId);
 
     let qEmbed: number[] | null = null;
-    try {
-      qEmbed = await embedText(q);
-    } catch {
-      qEmbed = null;
+    if (isGeminiConfigured()) {
+      try {
+        qEmbed = await embedText(q);
+      } catch {
+        qEmbed = null;
+      }
     }
 
     const results: Array<{
@@ -998,9 +1048,7 @@ export function createApiRouter(): Router {
         store.persist();
         res.status(201).json({ quiz });
       } catch (err) {
-        res.status(502).json({
-          error: (err as Error).message || 'Erreur lors de la génération du quiz.',
-        });
+        sendGeminiError(res, err, 'Erreur lors de la génération du quiz.');
       }
     }
   );
@@ -1092,7 +1140,7 @@ export function createApiRouter(): Router {
 
       // Generate revision recommendations if weak notions exist
       let recs = [] as QuizSession['recommendations'];
-      if (quiz.weakNotions.length > 0) {
+      if (quiz.weakNotions.length > 0 && isGeminiConfigured()) {
         try {
           recs = await generateRecommendationsWithGemini(
             quiz.weakNotions,
@@ -1108,7 +1156,9 @@ export function createApiRouter(): Router {
             ].slice(0, 8);
           }
         } catch (err) {
-          console.warn('[Quiz] Recommendations fallback:', (err as Error).message);
+          if (!(err instanceof GeminiConfigError)) {
+            console.warn('[Quiz] Recommendations fallback:', (err as Error).message);
+          }
         }
       }
       quiz.recommendations = recs;

@@ -1,124 +1,1318 @@
 from __future__ import annotations
 
 import os
+import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from typing import Any
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
-
-from app.gemini_qdrant import answer_with_guardrail, search_course_chunks, upsert_course_chunks
-from app.models import Base, Document, StatutIndexation, TypeDocument
-
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "postgresql+psycopg://memorix:memorix_local_password@localhost:5432/memorix",
+import fitz  # PyMuPDF
+from dotenv import load_dotenv
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
 )
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from app.auth import get_current_user, hash_password, sign_token, verify_password
+from app.db import (
+    SessionLocal,
+    get_db,
+    init_db_and_seed,
+    recalculate_mastery,
+    serialize_chunk,
+    serialize_course,
+    serialize_document,
+    serialize_flashcard,
+    serialize_mastery_node,
+    serialize_quiz,
+    serialize_rag_session,
+    serialize_recommendation,
+    serialize_subject,
+    serialize_user,
+)
+from app.gemini_service import (
+    GeminiConfigError,
+    answer_grounded_question,
+    assert_gemini_configured,
+    extract_text_from_image,
+    extract_text_from_pdf_with_gemini,
+    generate_course_summary,
+    generate_flashcards,
+    generate_quiz,
+    generate_recommendations,
+    is_gemini_configured,
+    transcribe_audio_note,
+)
+from app.models import (
+    Course,
+    Document,
+    DocumentChunk,
+    Flashcard,
+    MasteryEvolution,
+    MasteryNode,
+    Quiz,
+    RagSession,
+    Recommendation,
+    Subject,
+    User,
+)
+from app.qdrant_service import (
+    chunk_text_by_pages,
+    delete_document_vectors,
+    rank_chunks_hybrid,
+    upsert_chunks_to_qdrant,
+)
+
+load_dotenv()
+
+RAG_SIMILARITY_THRESHOLD = float(os.getenv("RAG_SIMILARITY_THRESHOLD", "0.38"))
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+
+_pending_uploads: dict[str, dict[str, Any]] = {}
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    init_db_and_seed()
     yield
 
 
-app = FastAPI(title="Memorix API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Memorix API", version="2.0.0", lifespan=lifespan)
+
+raw_origins = os.getenv(
+    "CORS_ORIGINS",
+    "http://localhost:3000,http://localhost:8081,http://localhost:19006",
+)
+allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=allowed_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 
-def get_db():
+@app.exception_handler(HTTPException)
+async def http_exception_handler(_request: Request, exc: HTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": str(exc.detail)},
+    )
+
+
+@app.exception_handler(GeminiConfigError)
+async def gemini_config_exception_handler(_request: Request, exc: GeminiConfigError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": str(exc)},
+    )
+
+
+# ---------------- SCHEMAS ----------------
+class RegisterBody(BaseModel):
+    fullName: str = Field(min_length=1, max_length=255)
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
+    studyLevel: str | None = "Licence"
+
+
+class LoginBody(BaseModel):
+    email: str
+    password: str
+
+
+class PreferencesBody(BaseModel):
+    themePreference: str | None = None
+    language: str | None = None
+    reminders: dict[str, Any] | None = None
+    fullName: str | None = None
+
+
+class CreateSubjectBody(BaseModel):
+    name: str
+    colorHex: str | None = "#A78BFA"
+    iconName: str | None = "book"
+
+
+class UpdateSubjectBody(BaseModel):
+    name: str | None = None
+    colorHex: str | None = None
+
+
+class CreateCourseBody(BaseModel):
+    subjectId: str
+    title: str
+    chapterLabel: str | None = None
+
+
+class RagAskBody(BaseModel):
+    question: str
+    courseId: str | None = None
+
+
+class QuizGenerateBody(BaseModel):
+    courseId: str
+    weakNotions: list[str] = Field(default_factory=list)
+    count: int = 5
+
+
+class QuizSubmitBody(BaseModel):
+    answers: dict[str, int] = Field(default_factory=dict)
+
+
+class FlashcardReviewBody(BaseModel):
+    confidence: str
+
+
+# ---------------- BACKGROUND INGESTION ----------------
+def _extract_pdf_pages_pymupdf(raw_bytes: bytes) -> list[str]:
+    pages: list[str] = []
+    with fitz.open(stream=raw_bytes, filetype="pdf") as pdf:
+        for page in pdf:
+            txt = (page.get_text("text") or "").strip()
+            if txt:
+                pages.append(txt)
+    return pages
+
+
+def _run_async_ingestion(
+    user_id: str,
+    subject_id: str,
+    course_id: str,
+    doc_id: str,
+    raw: dict[str, Any],
+    chapter_label: str,
+) -> None:
     db = SessionLocal()
     try:
-        yield db
+        doc = db.get(Document, doc_id)
+        course = db.get(Course, course_id)
+        if not doc or not course or doc.user_id != user_id:
+            return
+
+        doc.indexing_status = "EN_COURS"
+        doc.error_message = None
+        db.commit()
+
+        raw_bytes: bytes = raw["bytes"]
+        mime_type: str = raw["mimeType"]
+        doc_type: str = raw["docType"]
+        pages: list[str] = []
+
+        if doc_type == "PDF_NATIF":
+            if (
+                mime_type == "text/plain"
+                or doc.filename.lower().endswith((".txt", ".md"))
+            ):
+                pages = [raw_bytes.decode("utf-8", errors="ignore")]
+            else:
+                try:
+                    pages = _extract_pdf_pages_pymupdf(raw_bytes)
+                except Exception:
+                    pages = []
+                if len("".join(pages).strip()) < 25:
+                    pages = extract_text_from_pdf_with_gemini(raw_bytes)
+            if len("".join(pages).strip()) < 15:
+                raise RuntimeError(
+                    "Impossible d'extraire du texte exploitable depuis ce document."
+                )
+        elif doc_type == "IMAGE_OCR":
+            ocr = extract_text_from_image(raw_bytes, mime_type)
+            if ocr["unreadable"] or len(ocr["text"]) < 10:
+                raise RuntimeError(
+                    ocr.get("reason")
+                    or "La photo est floue ou trop sombre. Reprenez-la avec plus de lumière, bien à plat."
+                )
+            pages = [ocr["text"]]
+        elif doc_type == "AUDIO_STT":
+            transcript = transcribe_audio_note(raw_bytes, mime_type)
+            if not transcript or len(transcript) < 10:
+                raise RuntimeError(
+                    "Audio trop faible ou inaudible. Enregistrez la note vocale dans un environnement plus calme."
+                )
+            pages = [transcript]
+
+        doc.page_count = max(1, len(pages))
+        steps = dict(doc.steps_completed_json or {})
+        steps["textExtracted"] = True
+        doc.steps_completed_json = steps
+        db.commit()
+
+        raw_chunks = chunk_text_by_pages(pages)
+        if not raw_chunks:
+            raise RuntimeError("Aucun passage exploitable détecté après découpage.")
+
+        doc.chunk_count = len(raw_chunks)
+        steps = dict(doc.steps_completed_json or {})
+        steps["chunked"] = True
+        doc.steps_completed_json = steps
+        db.commit()
+
+        # Replace previous chunks for retries
+        db.execute(delete(DocumentChunk).where(DocumentChunk.document_id == doc.id))
+        delete_document_vectors(doc.id)
+
+        ts = int(time.time() * 1000)
+        chunk_records: list[DocumentChunk] = []
+        serialized_for_qdrant: list[dict[str, Any]] = []
+        for idx, c in enumerate(raw_chunks):
+            cid = f"chunk-{doc.id}-{idx}-{ts}"
+            rec = DocumentChunk(
+                id=cid,
+                document_id=doc.id,
+                course_id=course_id,
+                user_id=user_id,
+                doc_name=doc.filename,
+                chapter_label=chapter_label,
+                page_number=c["pageNumber"],
+                text_content=c["textContent"],
+                has_qdrant_vector=False,
+            )
+            chunk_records.append(rec)
+            serialized_for_qdrant.append(serialize_chunk(rec))
+
+        db.add_all(chunk_records)
+        db.flush()
+
+        if is_gemini_configured():
+            try:
+                indexed_ids = set(upsert_chunks_to_qdrant(serialized_for_qdrant))
+                for rec in chunk_records:
+                    if rec.id in indexed_ids:
+                        rec.has_qdrant_vector = True
+            except Exception as exc:
+                print(f"[Ingest] Qdrant vector upsert skipped: {exc}")
+
+        steps = dict(doc.steps_completed_json or {})
+        steps["indexed"] = True
+        doc.steps_completed_json = steps
+        doc.indexing_status = "INDEXE"
+        db.commit()
+
+        # Auto-refresh course summary and flashcards
+        all_chunks = db.scalars(
+            select(DocumentChunk).where(
+                DocumentChunk.course_id == course_id,
+                DocumentChunk.user_id == user_id,
+            )
+        ).all()
+        all_text = "\n\n".join(c.text_content for c in all_chunks)
+
+        if all_text and is_gemini_configured():
+            try:
+                summary = generate_course_summary(course.title, all_text)
+                indexed_doc_count = (
+                    db.query(Document)
+                    .filter(
+                        Document.course_id == course_id,
+                        Document.indexing_status == "INDEXE",
+                    )
+                    .count()
+                )
+                course.summary_json = {
+                    "keyPoints": summary["keyPoints"],
+                    "definitions": summary["definitions"],
+                    "sourceDocCount": indexed_doc_count,
+                    "updatedAt": datetime.now(timezone.utc).isoformat(),
+                }
+
+                existing_cards = (
+                    db.query(Flashcard).filter(Flashcard.course_id == course_id).count()
+                )
+                if existing_cards == 0:
+                    cards = generate_flashcards(course.title, all_text)
+                    fc_ts = int(time.time() * 1000)
+                    for idx, card in enumerate(cards):
+                        db.add(
+                            Flashcard(
+                                id=f"fc-{course_id}-{fc_ts}-{idx}",
+                                course_id=course_id,
+                                course_title=course.title,
+                                notion_id=f"notion-{subject_id}",
+                                question=card["question"],
+                                answer=card["answer"],
+                                source_label=card["sourceLabel"],
+                                confidence="a_revoir",
+                            )
+                        )
+                db.commit()
+            except Exception as exc:
+                print(f"[Ingest] Post-index summary skipped: {exc}")
+    except Exception as exc:
+        doc = db.get(Document, doc_id)
+        if doc:
+            doc.indexing_status = "ERREUR"
+            doc.error_message = str(exc) or "Erreur lors de l'extraction du document."
+            db.commit()
     finally:
         db.close()
 
 
-class RagAskRequest(BaseModel):
-    user_id: str
-    course_id: str | None = None
-    question: str
-
-
+# ---------------- HEALTH ----------------
 @app.get("/health")
+@app.get("/api/health")
 def health():
     return {"status": "ok", "service": "memorix-fastapi"}
 
 
-def _process_document_task(doc_id: str, user_id: str, course_id: str, filename: str, raw_bytes: bytes):
-    db = SessionLocal()
-    try:
-        doc = db.get(Document, doc_id)
-        if not doc:
-            return
-        doc.statut_indexation = StatutIndexation.EN_COURS
-        db.commit()
+# ---------------- AUTH ----------------
+@app.post("/api/auth/register", status_code=201)
+def register(body: RegisterBody, db: Session = Depends(get_db)):
+    email = body.email.strip().lower()
+    existing = db.scalar(select(User).where(User.email == email))
+    if existing:
+        raise HTTPException(
+            status_code=409,
+            detail="Un compte existe déjà avec cet email.",
+        )
 
-        text = raw_bytes.decode("utf-8", errors="ignore")
-        chunks = [{"page_number": 1, "text": text[:1000]}] if text.strip() else []
-        if not chunks:
-            doc.statut_indexation = StatutIndexation.ERREUR
-            db.commit()
-            return
+    level = (
+        body.studyLevel
+        if body.studyLevel in ("Licence", "Master", "Alternance")
+        else "Licence"
+    )
+    user_id = f"user-{int(time.time() * 1000)}"
+    user = User(
+        id=user_id,
+        email=email,
+        password_hash=hash_password(body.password),
+        full_name=body.fullName.strip(),
+        study_level=level,
+        theme_preference="dark",
+        language="fr",
+        reminders_json={"enabled": True, "time": "19:00", "days": [0, 1, 2, 3, 4]},
+        global_mastery=0,
+    )
+    db.add(user)
+    db.add(MasteryEvolution(user_id=user_id, label="Auj.", score=0, order_index=0))
+    db.commit()
+    db.refresh(user)
 
-        upsert_course_chunks(user_id, course_id, doc_id, filename, chunks)
-        doc.statut_indexation = StatutIndexation.INDEXE
-        db.commit()
-    except Exception:
-        doc = db.get(Document, doc_id)
-        if doc:
-            doc.statut_indexation = StatutIndexation.ERREUR
-            db.commit()
-    finally:
-        db.close()
+    token = sign_token(user.id)
+    return {"token": token, "user": serialize_user(user, db)}
 
 
-@app.post("/documents/upload", status_code=202)
-async def upload_document(
-    background_tasks: BackgroundTasks,
-    user_id: str = Form(...),
-    course_id: str = Form(...),
-    doc_type: TypeDocument = Form(TypeDocument.PDF_NATIF),
-    file: UploadFile = File(...),
+@app.post("/api/auth/login")
+def login(body: LoginBody, db: Session = Depends(get_db)):
+    email = body.email.strip().lower()
+    if not email or not body.password:
+        raise HTTPException(status_code=400, detail="Email et mot de passe requis.")
+    user = db.scalar(select(User).where(User.email == email))
+    if not user or not verify_password(body.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Identifiants invalides.")
+    return {"token": sign_token(user.id), "user": serialize_user(user, db)}
+
+
+@app.get("/api/auth/me")
+def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return {"user": serialize_user(user, db)}
+
+
+@app.patch("/api/auth/preferences")
+def update_preferences(
+    body: PreferencesBody,
+    user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    raw_bytes = await file.read()
+    if body.themePreference in ("dark", "light", "auto"):
+        user.theme_preference = body.themePreference
+    if body.language in ("fr", "en"):
+        user.language = body.language
+    if body.reminders is not None:
+        user.reminders_json = body.reminders
+    if body.fullName and body.fullName.strip():
+        user.full_name = body.fullName.strip()
+    db.commit()
+    db.refresh(user)
+    return {"user": serialize_user(user, db)}
+
+
+# ---------------- DASHBOARD & PROGRESSION ----------------
+@app.get("/api/dashboard")
+def get_dashboard(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    subjects_orm = db.scalars(select(Subject).where(Subject.user_id == user.id)).all()
+    subjects = [serialize_subject(s, db) for s in subjects_orm]
+    subject_ids = [s.id for s in subjects_orm]
+    course_ids = [c["id"] for s in subjects for c in s["courses"]]
+
+    weak_nodes_orm = (
+        db.scalars(
+            select(MasteryNode).where(
+                MasteryNode.subject_id.in_(subject_ids),
+                MasteryNode.level != "maitrise",
+            )
+        ).all()
+        if subject_ids
+        else []
+    )
+    weak_notions = [serialize_mastery_node(n) for n in weak_nodes_orm]
+
+    recs_orm = (
+        db.scalars(
+            select(Recommendation)
+            .where(Recommendation.course_id.in_(course_ids))
+            .order_by(Recommendation.created_at.desc())
+        ).all()
+        if course_ids
+        else []
+    )
+    recommendations = [serialize_recommendation(r) for r in recs_orm]
+
+    evo_orm = db.scalars(
+        select(MasteryEvolution)
+        .where(MasteryEvolution.user_id == user.id)
+        .order_by(MasteryEvolution.order_index.asc())
+    ).all()
+    evolution = (
+        [{"label": e.label, "score": e.score} for e in evo_orm]
+        if evo_orm
+        else [{"label": "Auj.", "score": user.global_mastery}]
+    )
+
+    all_courses = [c for s in subjects for c in s["courses"]]
+    first_course = all_courses[0] if all_courses else None
+    next_revision = None
+    if first_course:
+        subtitle = (
+            f"Quiz ciblé de 5 questions sur vos notions faibles ({', '.join(n['label'] for n in weak_notions[:2])})"
+            if weak_notions
+            else f"Révision active sur {first_course['chapterLabel']}"
+        )
+        next_revision = {
+            "title": f"Aujourd'hui • {first_course['title']}",
+            "subtitle": subtitle,
+            "durationMinutes": 5,
+            "courseId": first_course["id"],
+        }
+
+    return {
+        "user": serialize_user(user, db),
+        "subjects": subjects,
+        "masteryEvolution": evolution,
+        "weakNotions": weak_notions,
+        "recommendations": recommendations,
+        "nextRevision": next_revision,
+    }
+
+
+@app.get("/api/progression")
+def get_progression(
+    user: User = Depends(get_current_user), db: Session = Depends(get_db)
+):
+    subjects_orm = db.scalars(select(Subject).where(Subject.user_id == user.id)).all()
+    subject_ids = [s.id for s in subjects_orm]
+    course_ids = [
+        c.id
+        for c in db.scalars(select(Course).where(Course.user_id == user.id)).all()
+    ]
+
+    evo_orm = db.scalars(
+        select(MasteryEvolution)
+        .where(MasteryEvolution.user_id == user.id)
+        .order_by(MasteryEvolution.order_index.asc())
+    ).all()
+    evolution = (
+        [{"label": e.label, "score": e.score} for e in evo_orm]
+        if evo_orm
+        else [{"label": "Auj.", "score": user.global_mastery}]
+    )
+    first_score = evolution[0]["score"] if evolution else user.global_mastery
+    mastery_delta = user.global_mastery - first_score
+
+    nodes_orm = (
+        db.scalars(
+            select(MasteryNode).where(MasteryNode.subject_id.in_(subject_ids))
+        ).all()
+        if subject_ids
+        else []
+    )
+    graph_nodes = [serialize_mastery_node(n) for n in nodes_orm]
+    weak_notions = [n for n in graph_nodes if n["level"] != "maitrise"]
+
+    recs_orm = (
+        db.scalars(
+            select(Recommendation)
+            .where(Recommendation.course_id.in_(course_ids))
+            .order_by(Recommendation.created_at.desc())
+        ).all()
+        if course_ids
+        else []
+    )
+    recommendations = [serialize_recommendation(r) for r in recs_orm]
+
+    return {
+        "globalMastery": user.global_mastery,
+        "masteryDelta": mastery_delta,
+        "evolution": evolution,
+        "subjects": [
+            {
+                "id": s.id,
+                "name": s.name,
+                "colorHex": s.color_hex,
+                "masteryRate": s.mastery_rate,
+            }
+            for s in subjects_orm
+        ],
+        "weakNotions": weak_notions,
+        "recommendations": recommendations,
+        "graphNodes": graph_nodes,
+    }
+
+
+# ---------------- SUBJECTS & COURSES ----------------
+@app.get("/api/subjects")
+def list_subjects(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    subjects_orm = db.scalars(select(Subject).where(Subject.user_id == user.id)).all()
+    return {"subjects": [serialize_subject(s, db) for s in subjects_orm]}
+
+
+@app.post("/api/subjects", status_code=201)
+def create_subject(
+    body: CreateSubjectBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not body.name.strip():
+        raise HTTPException(status_code=400, detail="Le nom de la matière est requis.")
+    subj = Subject(
+        id=f"subj-{int(time.time() * 1000)}",
+        user_id=user.id,
+        name=body.name.strip(),
+        color_hex=body.colorHex or "#A78BFA",
+        icon_name=body.iconName or "book",
+        mastery_rate=50,
+    )
+    db.add(subj)
+    db.commit()
+    recalculate_mastery(db, user.id)
+    return {"subject": serialize_subject(subj, db)}
+
+
+@app.patch("/api/subjects/{subject_id}")
+def update_subject(
+    subject_id: str,
+    body: UpdateSubjectBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    subj = db.get(Subject, subject_id)
+    if not subj or subj.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Matière introuvable.")
+    if body.name and body.name.strip():
+        subj.name = body.name.strip()
+    if body.colorHex:
+        subj.color_hex = body.colorHex
+    db.commit()
+    return {"subject": serialize_subject(subj, db)}
+
+
+@app.post("/api/courses", status_code=201)
+def create_course(
+    body: CreateCourseBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    subj = db.get(Subject, body.subjectId)
+    if not subj or subj.user_id != user.id or not body.title.strip():
+        raise HTTPException(
+            status_code=400, detail="Matière valide et titre du cours requis."
+        )
+    existing_count = db.query(Course).filter(Course.subject_id == subj.id).count()
+    course = Course(
+        id=f"course-{int(time.time() * 1000)}",
+        subject_id=subj.id,
+        user_id=user.id,
+        title=body.title.strip(),
+        chapter_label=(body.chapterLabel or "").strip() or f"Chap. {existing_count + 1}",
+        summary_json=None,
+    )
+    db.add(course)
+    db.commit()
+    return {"course": serialize_course(course, db)}
+
+
+@app.post("/api/courses/{course_id}/summarize")
+def summarize_course(
+    course_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    course = db.get(Course, course_id)
+    if not course or course.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Cours introuvable.")
+
+    chunks = db.scalars(
+        select(DocumentChunk).where(
+            DocumentChunk.course_id == course.id,
+            DocumentChunk.user_id == user.id,
+        )
+    ).all()
+    if not chunks:
+        raise HTTPException(
+            status_code=400,
+            detail="Importez et indexez au moins un document avant de générer le résumé.",
+        )
+
+    try:
+        text = "\n\n".join(c.text_content for c in chunks)
+        summary = generate_course_summary(course.title, text)
+        indexed_count = (
+            db.query(Document)
+            .filter(
+                Document.course_id == course.id,
+                Document.indexing_status == "INDEXE",
+            )
+            .count()
+        )
+        course.summary_json = {
+            **summary,
+            "sourceDocCount": indexed_count,
+            "updatedAt": datetime.now(timezone.utc).isoformat(),
+        }
+        db.commit()
+        return {"summary": course.summary_json}
+    except GeminiConfigError:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc) or "Erreur lors de la synthèse IA.",
+        )
+
+
+# ---------------- MULTIMODAL DOCUMENT INGESTION ----------------
+@app.post("/api/documents/upload", status_code=202)
+async def upload_document(
+    background_tasks: BackgroundTasks,
+    courseId: str = Form(...),
+    docType: str = Form("PDF_NATIF"),
+    textNote: str | None = Form(None),
+    filename: str | None = Form(None),
+    file: UploadFile | None = File(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    course = db.get(Course, courseId)
+    if not course or course.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Cours de destination introuvable.")
+
+    resolved_type = (
+        docType if docType in ("IMAGE_OCR", "AUDIO_STT") else "PDF_NATIF"
+    )
+
+    raw_bytes = b""
+    mime_type = "text/plain"
+    resolved_name = os.path.basename((filename or "").strip()) or "document_cours.pdf"
+
+    if file is not None:
+        raw_bytes = await file.read()
+        if len(raw_bytes) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Fichier trop volumineux (max 20 Mo).")
+        mime_type = file.content_type or "application/octet-stream"
+        if file.filename:
+            resolved_name = os.path.basename(file.filename)
+    elif textNote and textNote.strip():
+        raw_bytes = textNote.strip().encode("utf-8")
+        mime_type = "text/plain"
+        if not filename:
+            resolved_name = f"note_{int(time.time() * 1000)}.txt"
+    else:
+        raise HTTPException(status_code=400, detail="Fichier ou note texte requis.")
+
+    doc_id = f"doc-{int(time.time() * 1000)}"
     doc = Document(
-        cours_id=course_id,
-        nom_fichier=file.filename or "cours.pdf",
-        type=doc_type,
-        url_stockage=f"local://uploads/{file.filename}",
-        taille_octets=len(raw_bytes),
-        statut_indexation=StatutIndexation.EN_ATTENTE,
+        id=doc_id,
+        course_id=course.id,
+        user_id=user.id,
+        filename=resolved_name,
+        doc_type=resolved_type,
+        size_bytes=len(raw_bytes),
+        page_count=1,
+        chunk_count=0,
+        indexing_status="EN_ATTENTE",
+        steps_completed_json={
+            "textExtracted": False,
+            "chunked": False,
+            "indexed": False,
+        },
     )
     db.add(doc)
     db.commit()
     db.refresh(doc)
 
+    raw_payload = {
+        "bytes": raw_bytes,
+        "mimeType": mime_type,
+        "docType": resolved_type,
+    }
+    _pending_uploads[doc_id] = raw_payload
+
     background_tasks.add_task(
-        _process_document_task,
-        str(doc.id),
-        user_id,
-        course_id,
-        doc.nom_fichier,
-        raw_bytes,
+        _run_async_ingestion,
+        user.id,
+        course.subject_id,
+        course.id,
+        doc_id,
+        raw_payload,
+        course.chapter_label,
     )
-    return {"task_id": str(doc.id), "doc_id": str(doc.id), "statut": doc.statut_indexation}
+
+    return {"taskId": f"task-{doc_id}", "document": serialize_document(doc)}
 
 
+@app.get("/api/documents/{doc_id}/status")
+def document_status(
+    doc_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    doc = db.get(Document, doc_id)
+    if not doc or doc.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Document introuvable.")
+    return {"document": serialize_document(doc)}
+
+
+@app.post("/api/documents/{doc_id}/retry", status_code=202)
+def retry_document(
+    doc_id: str,
+    background_tasks: BackgroundTasks,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    doc = db.get(Document, doc_id)
+    if not doc or doc.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Document introuvable.")
+    course = db.get(Course, doc.course_id)
+    if not course:
+        raise HTTPException(status_code=404, detail="Cours introuvable.")
+    raw = _pending_uploads.get(doc.id)
+    if not raw:
+        raise HTTPException(
+            status_code=400,
+            detail="Le fichier brut n’est plus en mémoire. Veuillez le réimporter.",
+        )
+
+    doc.indexing_status = "EN_ATTENTE"
+    doc.error_message = None
+    db.commit()
+
+    background_tasks.add_task(
+        _run_async_ingestion,
+        user.id,
+        course.subject_id,
+        course.id,
+        doc.id,
+        raw,
+        course.chapter_label,
+    )
+    return {"document": serialize_document(doc)}
+
+
+# ---------------- AUDIO TRANSCRIPTION ----------------
+@app.post("/api/audio/transcribe")
+async def audio_transcribe(
+    audio: UploadFile = File(...),
+    _user: User = Depends(get_current_user),
+):
+    raw_bytes = await audio.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Fichier audio requis.")
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Fichier audio trop volumineux.")
+    try:
+        text = transcribe_audio_note(raw_bytes, audio.content_type or "audio/m4a")
+        return {"text": text}
+    except GeminiConfigError:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc) or "Erreur de transcription audio.",
+        )
+
+
+# ---------------- GROUNDED RAG & ANTI-HALLUCINATION ----------------
 @app.post("/api/rag/ask")
-def ask_rag(body: RagAskRequest):
-    if not body.question.strip():
-        raise HTTPException(status_code=400, detail="Question requise.")
-    hits = search_course_chunks(body.user_id, body.course_id, body.question, top_k=5)
-    return answer_with_guardrail(body.question, hits)
+def rag_ask(
+    body: RagAskBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    question = body.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="La question ne peut pas être vide.")
+
+    stmt = select(DocumentChunk).where(DocumentChunk.user_id == user.id)
+    if body.courseId:
+        stmt = stmt.where(DocumentChunk.course_id == body.courseId)
+    scoped_orm = db.scalars(stmt).all()
+
+    course_title = "Tous les cours"
+    subject_name = "Bibliothèque"
+    if body.courseId:
+        course = db.get(Course, body.courseId)
+        if course and course.user_id == user.id:
+            course_title = course.title
+            subj = db.get(Subject, course.subject_id)
+            if subj:
+                subject_name = subj.name
+
+    if not scoped_orm:
+        empty_session = RagSession(
+            id=f"rag-{int(time.time() * 1000)}",
+            user_id=user.id,
+            course_id=body.courseId,
+            course_title=course_title,
+            subject_name=subject_name,
+            question=question,
+            answer="Pas d'information dans vos cours. Importez un document dans ce cours pour activer l'assistant sourcé.",
+            out_of_scope=True,
+            citations_json=[],
+        )
+        db.add(empty_session)
+        db.commit()
+        return {"session": serialize_rag_session(empty_session)}
+
+    assert_gemini_configured()
+
+    # Lazily sync any unindexed chunks (e.g. seeded chunks) into Qdrant
+    missing_orm = [c for c in scoped_orm if not c.has_qdrant_vector]
+    if missing_orm:
+        try:
+            synced = set(upsert_chunks_to_qdrant([serialize_chunk(c) for c in missing_orm]))
+            for c in missing_orm:
+                if c.id in synced:
+                    c.has_qdrant_vector = True
+            db.commit()
+        except GeminiConfigError:
+            raise
+        except Exception as exc:
+            print(f"[RAG] Qdrant lazy sync warning: {exc}")
+
+    scoped_dicts = [serialize_chunk(c) for c in scoped_orm]
+    top_k = rank_chunks_hybrid(
+        user_id=user.id,
+        course_id=body.courseId,
+        query=question,
+        db_chunks=scoped_dicts,
+        top_k=5,
+        use_vectors=True,
+    )
+    score_max = top_k[0]["score"] if top_k else 0.0
+
+    if score_max < RAG_SIMILARITY_THRESHOLD:
+        guarded = RagSession(
+            id=f"rag-{int(time.time() * 1000)}",
+            user_id=user.id,
+            course_id=body.courseId,
+            course_title=course_title,
+            subject_name=subject_name,
+            question=question,
+            answer="Pas d'information dans vos cours. Reformulez votre question ou importez un document.",
+            out_of_scope=True,
+            citations_json=[],
+        )
+        db.add(guarded)
+        db.commit()
+        return {"session": serialize_rag_session(guarded)}
+
+    try:
+        rag_result = answer_grounded_question(question, top_k)
+    except GeminiConfigError:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc) or "Erreur lors de l'interrogation de l'assistant RAG.",
+        )
+
+    top_map = {c["id"]: c for c in top_k}
+    citations: list[dict[str, Any]] = []
+    if not rag_result["outOfScope"]:
+        for cid in rag_result["citedChunkIds"]:
+            chunk = top_map.get(cid)
+            if not chunk:
+                continue
+            doc = db.get(Document, chunk["documentId"])
+            citations.append(
+                {
+                    "chunkId": chunk["id"],
+                    "documentId": chunk["documentId"],
+                    "courseId": chunk["courseId"],
+                    "docName": chunk["docName"],
+                    "chapterLabel": chunk["chapterLabel"],
+                    "pageNumber": chunk["pageNumber"],
+                    "totalPages": doc.page_count if doc else chunk["pageNumber"],
+                    "excerpt": chunk["textContent"],
+                    "contextBefore": "Contexte précédent du document indexé pour vérification immédiate.",
+                    "contextAfter": "Suite du passage dans le support de cours importé.",
+                    "score": round(float(chunk["score"]), 2),
+                }
+            )
+
+    session = RagSession(
+        id=f"rag-{int(time.time() * 1000)}",
+        user_id=user.id,
+        course_id=body.courseId,
+        course_title=course_title,
+        subject_name=subject_name,
+        question=question,
+        answer=rag_result["answer"],
+        out_of_scope=rag_result["outOfScope"],
+        citations_json=citations,
+    )
+    db.add(session)
+    db.commit()
+    return {"session": serialize_rag_session(session)}
+
+
+@app.get("/api/rag/history")
+def rag_history(
+    q: str = Query(""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    sessions = db.scalars(
+        select(RagSession)
+        .where(RagSession.user_id == user.id)
+        .order_by(RagSession.created_at.desc())
+    ).all()
+    q_low = q.strip().lower()
+    out = []
+    for s in sessions:
+        if q_low and not (
+            q_low in s.question.lower()
+            or q_low in s.answer.lower()
+            or q_low in s.course_title.lower()
+        ):
+            continue
+        out.append(serialize_rag_session(s))
+    return {"sessions": out}
+
+
+# ---------------- SEMANTIC SEARCH ----------------
+@app.get("/api/search")
+def semantic_search(
+    q: str = Query(""),
+    type: str = Query("all"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    query_str = q.strip()
+    if not query_str:
+        return {"results": []}
+
+    subjects_orm = db.scalars(select(Subject).where(Subject.user_id == user.id)).all()
+    subject_ids = [s.id for s in subjects_orm]
+    results: list[dict[str, Any]] = []
+
+    if type in ("all", "courses"):
+        chunks_orm = db.scalars(
+            select(DocumentChunk).where(DocumentChunk.user_id == user.id)
+        ).all()
+        chunk_dicts = [serialize_chunk(c) for c in chunks_orm]
+        ranked = [
+            c
+            for c in rank_chunks_hybrid(
+                user_id=user.id,
+                course_id=None,
+                query=query_str,
+                db_chunks=chunk_dicts,
+                top_k=5,
+                use_vectors=is_gemini_configured(),
+            )
+            if c["score"] >= 0.3
+        ]
+        for c in ranked:
+            results.append(
+                {
+                    "id": f"res-c-{c['id']}",
+                    "kind": "COURS",
+                    "title": f"{c['chapterLabel']} • p.{c['pageNumber']}",
+                    "subtitle": c["docName"],
+                    "snippet": c["textContent"][:160],
+                    "courseId": c["courseId"],
+                    "score": c["score"],
+                }
+            )
+
+    q_low = query_str.lower()
+
+    if type in ("all", "questions"):
+        sessions = db.scalars(
+            select(RagSession)
+            .where(RagSession.user_id == user.id)
+            .order_by(RagSession.created_at.desc())
+        ).all()
+        matched_q = [
+            s
+            for s in sessions
+            if q_low in s.question.lower() or q_low in s.answer.lower()
+        ][:4]
+        for s in matched_q:
+            results.append(
+                {
+                    "id": f"res-q-{s.id}",
+                    "kind": "QUESTION",
+                    "title": f"{s.course_title} • Question",
+                    "subtitle": s.question,
+                    "snippet": s.answer[:140],
+                    "courseId": s.course_id,
+                    "score": 0.78,
+                }
+            )
+
+    if type in ("all", "notions") and subject_ids:
+        nodes = db.scalars(
+            select(MasteryNode).where(MasteryNode.subject_id.in_(subject_ids))
+        ).all()
+        matched_n = [
+            n
+            for n in nodes
+            if q_low in n.full_title.lower()
+            or q_low in n.definition.lower()
+            or q_low in n.label.lower()
+        ][:4]
+        for n in matched_n:
+            results.append(
+                {
+                    "id": f"res-n-{n.id}",
+                    "kind": "NOTION",
+                    "title": n.full_title,
+                    "subtitle": f"{n.mastery_percent}% maîtrise",
+                    "snippet": n.definition,
+                    "courseId": n.course_id,
+                    "notionId": n.id,
+                    "score": 0.82,
+                }
+            )
+
+    results.sort(key=lambda item: item["score"], reverse=True)
+    return {"results": results}
+
+
+# ---------------- QUIZ GENERATION & SUBMISSION ----------------
+@app.post("/api/quiz/generate", status_code=201)
+def quiz_generate(
+    body: QuizGenerateBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    course = db.get(Course, body.courseId)
+    if not course or course.user_id != user.id:
+        raise HTTPException(
+            status_code=404, detail="Cours introuvable pour générer le quiz."
+        )
+    subj = db.get(Subject, course.subject_id)
+    chunks_orm = db.scalars(
+        select(DocumentChunk).where(
+            DocumentChunk.course_id == course.id,
+            DocumentChunk.user_id == user.id,
+        )
+    ).all()
+    if not chunks_orm:
+        raise HTTPException(
+            status_code=400,
+            detail="Ce cours ne contient aucun passage indexé pour générer un quiz.",
+        )
+
+    q_count = min(10, max(3, int(body.count or 5)))
+    try:
+        generated = generate_quiz(
+            course.title,
+            [serialize_chunk(c) for c in chunks_orm],
+            body.weakNotions,
+            q_count,
+        )
+        if not generated:
+            raise RuntimeError("Aucune question QCM générée.")
+
+        ts = int(time.time() * 1000)
+        quiz = Quiz(
+            id=f"quiz-{ts}",
+            user_id=user.id,
+            course_id=course.id,
+            course_title=course.title,
+            subject_id=course.subject_id,
+            subject_name=subj.name if subj else "Cours",
+            questions_json=[
+                {**g, "id": f"q-{ts}-{idx}"} for idx, g in enumerate(generated)
+            ],
+            score_obtained=None,
+            weak_notions_json=[],
+            corrections_json=[],
+            recommendations_json=[],
+        )
+        db.add(quiz)
+        db.commit()
+        return {"quiz": serialize_quiz(quiz)}
+    except GeminiConfigError:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc) or "Erreur lors de la génération du quiz.",
+        )
+
+
+@app.post("/api/quiz/{quiz_id}/submit")
+def quiz_submit(
+    quiz_id: str,
+    body: QuizSubmitBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    quiz = db.get(Quiz, quiz_id)
+    if not quiz or quiz.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Quiz introuvable.")
+
+    correct_count = 0
+    weak_set: set[str] = set()
+    corrections: list[dict[str, Any]] = []
+
+    for q in quiz.questions_json or []:
+        qid = str(q["id"])
+        selected_index = body.answers.get(qid, -1)
+        is_correct = selected_index == q["correctIndex"]
+        if is_correct:
+            correct_count += 1
+        elif q.get("notionTag"):
+            weak_set.add(str(q["notionTag"]))
+        corrections.append(
+            {
+                "questionId": qid,
+                "prompt": q["prompt"],
+                "selectedIndex": selected_index,
+                "correctIndex": q["correctIndex"],
+                "isCorrect": is_correct,
+                "explanation": q["explanation"],
+                "sourceLabel": q["sourceLabel"],
+                "notionTag": q["notionTag"],
+            }
+        )
+
+    total_q = max(1, len(quiz.questions_json or []))
+    score_percent = round((correct_count / total_q) * 100)
+    quiz.score_obtained = correct_count
+    quiz.weak_notions_json = list(weak_set)
+    quiz.corrections_json = corrections
+
+    subject = db.get(Subject, quiz.subject_id)
+    if subject and subject.user_id == user.id:
+        subject.mastery_rate = round(subject.mastery_rate * 0.65 + score_percent * 0.35)
+
+    nodes = db.scalars(
+        select(MasteryNode).where(MasteryNode.subject_id == quiz.subject_id)
+    ).all()
+    for node in nodes:
+        missed = any(
+            not c["isCorrect"]
+            and (
+                node.label.lower() in c["notionTag"].lower()
+                or c["notionTag"].lower() in node.full_title.lower()
+            )
+            for c in corrections
+        )
+        hit = any(
+            c["isCorrect"]
+            and (
+                node.label.lower() in c["notionTag"].lower()
+                or c["notionTag"].lower() in node.full_title.lower()
+            )
+            for c in corrections
+        )
+        if missed:
+            node.mastery_percent = max(25, node.mastery_percent - 12)
+        elif hit:
+            node.mastery_percent = min(98, node.mastery_percent + 8)
+        node.level = (
+            "maitrise"
+            if node.mastery_percent >= 80
+            else ("moyen" if node.mastery_percent >= 55 else "faible")
+        )
+
+    recs: list[dict[str, str]] = []
+    if quiz.weak_notions_json and is_gemini_configured():
+        try:
+            recs = generate_recommendations(
+                quiz.weak_notions_json, quiz.course_id, quiz.course_title
+            )
+            if recs:
+                db.execute(
+                    delete(Recommendation).where(
+                        Recommendation.course_id == quiz.course_id
+                    )
+                )
+                for r in recs[:8]:
+                    db.add(
+                        Recommendation(
+                            id=r["id"],
+                            course_id=r["courseId"],
+                            priority=r["priority"],
+                            notion_name=r["notionName"],
+                            source_label=r["sourceLabel"],
+                            reason=r["reason"],
+                        )
+                    )
+        except Exception as exc:
+            print(f"[Quiz] Recommendations fallback: {exc}")
+
+    quiz.recommendations_json = recs
+    db.commit()
+    recalculate_mastery(db, user.id)
+    return {"quiz": serialize_quiz(quiz)}
+
+
+# ---------------- FLASHCARDS ----------------
+@app.get("/api/flashcards")
+def list_flashcards(
+    courseId: str = Query(""),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    user_course_ids = [
+        c.id
+        for c in db.scalars(select(Course).where(Course.user_id == user.id)).all()
+    ]
+    if not user_course_ids:
+        return {"flashcards": []}
+    stmt = select(Flashcard).where(Flashcard.course_id.in_(user_course_ids))
+    if courseId:
+        stmt = stmt.where(Flashcard.course_id == courseId)
+    cards = db.scalars(stmt).all()
+    return {"flashcards": [serialize_flashcard(c) for c in cards]}
+
+
+@app.post("/api/flashcards/{card_id}/review")
+def review_flashcard(
+    card_id: str,
+    body: FlashcardReviewBody,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    card = db.get(Flashcard, card_id)
+    if not card:
+        raise HTTPException(status_code=404, detail="Fiche introuvable.")
+    course = db.get(Course, card.course_id)
+    if not course or course.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Fiche introuvable.")
+    if body.confidence not in ("a_revoir", "moyen", "acquis"):
+        raise HTTPException(status_code=400, detail="Niveau de confiance invalide.")
+    card.confidence = body.confidence
+    card.last_reviewed_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"flashcard": serialize_flashcard(card)}

@@ -4,17 +4,22 @@
     "slug": "memorix",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "dark",
-    "scheme": "memorix",
-    "newArchEnabled": true,
+    "userInterfaceStyle": "automatic",
+    "splash": {
+      "backgroundColor": "#181038"
+    },
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
-        "NSCameraUsageDescription": "Memorix utilise la caméra pour numériser vos notes et tableaux en texte indexable.",
-        "NSMicrophoneUsageDescription": "Memorix utilise le micro pour enregistrer et transcrire vos notes vocales de cours."
+        "NSCameraUsageDescription": "Memorix utilise la caméra pour scanner vos cours et tableaux.",
+        "NSMicrophoneUsageDescription": "Memorix utilise le microphone pour enregistrer vos notes vocales et dicter vos questions.",
+        "NSPhotoLibraryUsageDescription": "Memorix accède à votre galerie pour importer des photos de cours."
       }
     },
     "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#181038"
+      },
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO"
@@ -25,20 +30,16 @@
       [
         "expo-image-picker",
         {
-          "cameraPermission": "Autoriser Memorix à photographier vos cours pour l'OCR."
+          "cameraPermission": "Memorix utilise la caméra pour scanner vos cours et tableaux.",
+          "photosPermission": "Memorix accède à votre galerie pour importer des photos de cours."
         }
       ],
       [
-        "expo-audio",
+        "expo-av",
         {
-          "microphonePermission": "Autoriser Memorix à enregistrer vos notes vocales.",
-          "recordAudioAndroid": true
+          "microphonePermission": "Memorix utilise le microphone pour enregistrer vos notes vocales."
         }
-      ],
-      "expo-document-picker"
-    ],
-    "extra": {
-      "defaultApiUrl": "https://ais-dev-divegntujcozbjg43j325r-760098631641.europe-west1.run.app"
-    }
+      ]
+    ]
   }
 }

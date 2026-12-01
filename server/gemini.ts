@@ -5,10 +5,45 @@ import type {
   RevisionRecommendation,
 } from '../src/types/memorix.ts';
 
+export class GeminiConfigError extends Error {
+  public readonly statusCode = 503;
+  constructor(
+    message = 'GEMINI_API_KEY manquant. Configurez votre clé dans Settings > Secrets.'
+  ) {
+    super(message);
+    this.name = 'GeminiConfigError';
+  }
+}
+
+function resolveGeminiApiKey(): string | null {
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    process.env.GOOGLE_AI_API_KEY,
+    process.env.API_KEY,
+  ];
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (trimmed && trimmed !== 'MY_GEMINI_API_KEY') {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+export function isGeminiConfigured(): boolean {
+  return resolveGeminiApiKey() !== null;
+}
+
+export function assertGeminiConfigured(): void {
+  if (!isGeminiConfigured()) {
+    throw new GeminiConfigError();
+  }
+}
+
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    throw new Error('GEMINI_API_KEY manquant. Configurez votre clé dans Settings > Secrets.');
+  const apiKey = resolveGeminiApiKey();
+  if (!apiKey) {
+    throw new GeminiConfigError();
   }
   return new GoogleGenAI({
     apiKey,
@@ -20,15 +55,54 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+function normalizeGeminiError(err: unknown): Error {
+  if (err instanceof GeminiConfigError) return err;
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/API_KEY_INVALID|PERMISSION_DENIED|API key not valid/i.test(raw)) {
+    return new GeminiConfigError(
+      'Clé Gemini invalide ou refusée. Vérifiez GEMINI_API_KEY dans Settings > Secrets.'
+    );
+  }
+  if (/RESOURCE_EXHAUSTED|429/i.test(raw)) {
+    return new Error(
+      'Quota API Gemini temporairement atteint. Réessayez dans quelques instants ou vérifiez votre clé dans Settings > Secrets.'
+    );
+  }
+  return err instanceof Error ? err : new Error(raw);
+}
+
+async function withGeminiRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isRetryable =
+        !(err instanceof GeminiConfigError) &&
+        !/API_KEY_INVALID|PERMISSION_DENIED|INVALID_ARGUMENT/i.test(msg) &&
+        attempt < maxAttempts;
+      if (!isRetryable) {
+        throw normalizeGeminiError(err);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+    }
+  }
+  throw normalizeGeminiError(lastErr);
+}
+
 export async function embedText(text: string): Promise<number[]> {
   const ai = getAiClient();
   const clean = text.trim().slice(0, 8000);
   if (!clean) return [];
 
-  const result = await ai.models.embedContent({
-    model: 'gemini-embedding-2',
-    contents: [clean],
-  });
+  const result = await withGeminiRetry(() =>
+    ai.models.embedContent({
+      model: 'gemini-embedding-2',
+      contents: [clean],
+    })
+  );
 
   const values = result.embeddings?.[0]?.values;
   if (!values || !Array.isArray(values) || values.length === 0) {
@@ -42,36 +116,38 @@ export async function extractTextFromImage(
   mimeType: string
 ): Promise<{ text: string; unreadable: boolean; reason?: string }> {
   const ai = getAiClient();
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType,
-            data: base64Data,
+  const response = await withGeminiRetry(() =>
+    ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType,
+              data: base64Data,
+            },
           },
-        },
-        {
-          text:
-            "Extrais fidèlement tout le texte et les schémas lisibles de cette photo de cours ou tableau universitaire. " +
-            "Si l'image est trop floue, trop sombre ou ne contient aucun texte de cours exploitable, marque unreadable=true et explique brièvement pourquoi en français.",
-        },
-      ],
-    },
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          unreadable: { type: Type.BOOLEAN },
-          reason: { type: Type.STRING },
-          extractedText: { type: Type.STRING },
-        },
-        required: ['unreadable', 'extractedText'],
+          {
+            text:
+              "Extrais fidèlement tout le texte et les schémas lisibles de cette photo de cours ou tableau universitaire. " +
+              "Si l'image est trop floue, trop sombre ou ne contient aucun texte de cours exploitable, marque unreadable=true et explique brièvement pourquoi en français.",
+          },
+        ],
       },
-    },
-  });
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            unreadable: { type: Type.BOOLEAN },
+            reason: { type: Type.STRING },
+            extractedText: { type: Type.STRING },
+          },
+          required: ['unreadable', 'extractedText'],
+        },
+      },
+    })
+  );
 
   const parsed = JSON.parse((response.text ?? '{}').trim()) as {
     unreadable?: boolean;
@@ -90,37 +166,39 @@ export async function extractTextFromPdfWithGemini(
   base64Data: string
 ): Promise<string[]> {
   const ai = getAiClient();
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: 'application/pdf',
-            data: base64Data,
+  const response = await withGeminiRetry(() =>
+    ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType: 'application/pdf',
+              data: base64Data,
+            },
           },
-        },
-        {
-          text:
-            'Extrais le contenu textuel page par page de ce document PDF de cours universitaire. ' +
-            'Retourne un tableau JSON de chaînes (une chaîne par page).',
-        },
-      ],
-    },
-    config: {
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          pages: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
+          {
+            text:
+              'Extrais le contenu textuel page par page de ce document PDF de cours universitaire. ' +
+              'Retourne un tableau JSON de chaînes (une chaîne par page).',
           },
-        },
-        required: ['pages'],
+        ],
       },
-    },
-  });
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            pages: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+          },
+          required: ['pages'],
+        },
+      },
+    })
+  );
 
   const parsed = JSON.parse((response.text ?? '{"pages":[]}').trim()) as {
     pages?: string[];
@@ -133,22 +211,24 @@ export async function transcribeAudioNote(
   mimeType: string
 ): Promise<string> {
   const ai = getAiClient();
-  const response = await ai.models.generateContent({
-    model: 'gemini-3.5-transcribe',
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType,
-            data: base64Data,
+  const response = await withGeminiRetry(() =>
+    ai.models.generateContent({
+      model: 'gemini-3.5-transcribe',
+      contents: {
+        parts: [
+          {
+            inlineData: {
+              mimeType,
+              data: base64Data,
+            },
           },
-        },
-        {
-          text: 'Transcris fidèlement cette note vocale de cours universitaire en français avec une ponctuation claire.',
-        },
-      ],
-    },
-  });
+          {
+            text: 'Transcris fidèlement cette note vocale de cours universitaire en français avec une ponctuation claire.',
+          },
+        ],
+      },
+    })
+  );
 
   return (response.text ?? '').trim();
 }
@@ -176,30 +256,32 @@ export async function answerGroundedQuestion(
     )
     .join('\n\n---\n\n');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `Question de l'étudiant : "${question}"\n\nPassages extraits des cours :\n${contextBlock}`,
-    config: {
-      systemInstruction:
-        "Tu es l'assistant pédagogique Memorix. Réponds UNIQUEMENT à partir des passages fournis ci-dessous. " +
-        "N'utilise JAMAIS de connaissances externes. Si les passages ne contiennent pas la réponse à la question, " +
-        "mets outOfScope=true et answer='Pas d\\'information dans vos cours.' avec citedChunkIds=[]. " +
-        "Sinon, rédige une réponse claire, concise et structurée en français (2 à 5 phrases) et cite uniquement les CHUNK_ID réellement utilisés.",
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          outOfScope: { type: Type.BOOLEAN },
-          answer: { type: Type.STRING },
-          citedChunkIds: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
+  const response = await withGeminiRetry(() =>
+    ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Question de l'étudiant : "${question}"\n\nPassages extraits des cours :\n${contextBlock}`,
+      config: {
+        systemInstruction:
+          "Tu es l'assistant pédagogique Memorix. Réponds UNIQUEMENT à partir des passages fournis ci-dessous. " +
+          "N'utilise JAMAIS de connaissances externes. Si les passages ne contiennent pas la réponse à la question, " +
+          "mets outOfScope=true et answer='Pas d\\'information dans vos cours.' avec citedChunkIds=[]. " +
+          "Sinon, rédige une réponse claire, concise et structurée en français (2 à 5 phrases) et cite uniquement les CHUNK_ID réellement utilisés.",
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            outOfScope: { type: Type.BOOLEAN },
+            answer: { type: Type.STRING },
+            citedChunkIds: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
           },
+          required: ['outOfScope', 'answer', 'citedChunkIds'],
         },
-        required: ['outOfScope', 'answer', 'citedChunkIds'],
       },
-    },
-  });
+    })
+  );
 
   const parsed = JSON.parse((response.text ?? '{}').trim()) as {
     outOfScope?: boolean;
@@ -236,37 +318,39 @@ export async function generateCourseSummaryWithGemini(
   definitions: CourseDefinition[];
 }> {
   const ai = getAiClient();
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `Cours : ${courseTitle}\n\nExtraits du cours :\n${chunksText.slice(0, 24000)}`,
-    config: {
-      systemInstruction:
-        'Synthétise ce cours universitaire en français uniquement à partir des extraits fournis. ' +
-        'Fournis 4 à 6 points clés précis et 3 à 6 définitions essentielles à retenir.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          keyPoints: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-          },
-          definitions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                term: { type: Type.STRING },
-                definition: { type: Type.STRING },
+  const response = await withGeminiRetry(() =>
+    ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Cours : ${courseTitle}\n\nExtraits du cours :\n${chunksText.slice(0, 24000)}`,
+      config: {
+        systemInstruction:
+          'Synthétise ce cours universitaire en français uniquement à partir des extraits fournis. ' +
+          'Fournis 4 à 6 points clés précis et 3 à 6 définitions essentielles à retenir.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            keyPoints: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+            },
+            definitions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  term: { type: Type.STRING },
+                  definition: { type: Type.STRING },
+                },
+                required: ['term', 'definition'],
               },
-              required: ['term', 'definition'],
             },
           },
+          required: ['keyPoints', 'definitions'],
         },
-        required: ['keyPoints', 'definitions'],
       },
-    },
-  });
+    })
+  );
 
   const parsed = JSON.parse((response.text ?? '{}').trim()) as {
     keyPoints?: string[];
@@ -304,48 +388,50 @@ export async function generateQuizWithGemini(
       ? `Priorise en particulier ces notions faibles : ${weakNotions.join(', ')}.`
       : 'Couvre équitablement les notions clés du chapitre.';
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `Cours : ${courseTitle}\n${focusHint}\nGénère exactement ${count} questions QCM à 4 choix.\n\nContenu du cours :\n${context}`,
-    config: {
-      systemInstruction:
-        'Crée des QCM universitaires rigoureux en français basés exclusivement sur les extraits fournis. ' +
-        'Chaque question doit avoir exactement 4 options distinctes, un correctIndex entre 0 et 3, une explication pédagogique courte, ' +
-        'un notionTag concis (ex: "OSPF", "Vecteur de distance"), et un sourceLabel exact (ex: "Chap. 3 • p.12").',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          questions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                prompt: { type: Type.STRING },
-                options: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
+  const response = await withGeminiRetry(() =>
+    ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Cours : ${courseTitle}\n${focusHint}\nGénère exactement ${count} questions QCM à 4 choix.\n\nContenu du cours :\n${context}`,
+      config: {
+        systemInstruction:
+          'Crée des QCM universitaires rigoureux en français basés exclusivement sur les extraits fournis. ' +
+          'Chaque question doit avoir exactement 4 options distinctes, un correctIndex entre 0 et 3, une explication pédagogique courte, ' +
+          'un notionTag concis (ex: "OSPF", "Vecteur de distance"), et un sourceLabel exact (ex: "Chap. 3 • p.12").',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            questions: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  prompt: { type: Type.STRING },
+                  options: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                  },
+                  correctIndex: { type: Type.INTEGER },
+                  explanation: { type: Type.STRING },
+                  notionTag: { type: Type.STRING },
+                  sourceLabel: { type: Type.STRING },
                 },
-                correctIndex: { type: Type.INTEGER },
-                explanation: { type: Type.STRING },
-                notionTag: { type: Type.STRING },
-                sourceLabel: { type: Type.STRING },
+                required: [
+                  'prompt',
+                  'options',
+                  'correctIndex',
+                  'explanation',
+                  'notionTag',
+                  'sourceLabel',
+                ],
               },
-              required: [
-                'prompt',
-                'options',
-                'correctIndex',
-                'explanation',
-                'notionTag',
-                'sourceLabel',
-              ],
             },
           },
+          required: ['questions'],
         },
-        required: ['questions'],
       },
-    },
-  });
+    })
+  );
 
   const parsed = JSON.parse((response.text ?? '{"questions":[]}').trim()) as {
     questions?: Array<{
@@ -376,34 +462,36 @@ export async function generateFlashcardsWithGemini(
   chunksText: string
 ): Promise<Array<{ question: string; answer: string; sourceLabel: string }>> {
   const ai = getAiClient();
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `Cours : ${courseTitle}\n\nExtraits :\n${chunksText.slice(0, 16000)}`,
-    config: {
-      systemInstruction:
-        'Génère 4 à 6 fiches de révision (question courte au recto, réponse précise au verso, sourceLabel ex: "Chap. 3 • p.12") en français, ' +
-        'strictement à partir du contenu fourni.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          cards: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                question: { type: Type.STRING },
-                answer: { type: Type.STRING },
-                sourceLabel: { type: Type.STRING },
+  const response = await withGeminiRetry(() =>
+    ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Cours : ${courseTitle}\n\nExtraits :\n${chunksText.slice(0, 16000)}`,
+      config: {
+        systemInstruction:
+          'Génère 4 à 6 fiches de révision (question courte au recto, réponse précise au verso, sourceLabel ex: "Chap. 3 • p.12") en français, ' +
+          'strictement à partir du contenu fourni.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            cards: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  question: { type: Type.STRING },
+                  answer: { type: Type.STRING },
+                  sourceLabel: { type: Type.STRING },
+                },
+                required: ['question', 'answer', 'sourceLabel'],
               },
-              required: ['question', 'answer', 'sourceLabel'],
             },
           },
+          required: ['cards'],
         },
-        required: ['cards'],
       },
-    },
-  });
+    })
+  );
 
   const parsed = JSON.parse((response.text ?? '{"cards":[]}').trim()) as {
     cards?: Array<{ question: string; answer: string; sourceLabel: string }>;
@@ -419,37 +507,39 @@ export async function generateRecommendationsWithGemini(
 ): Promise<RevisionRecommendation[]> {
   if (weakNotions.length === 0) return [];
   const ai = getAiClient();
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: `Cours : ${courseTitle}\nNotions faibles détectées : ${weakNotions.join(', ')}`,
-    config: {
-      systemInstruction:
-        'Génère une liste de recommandations de révision priorisées en français pour les notions faibles détectées.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          items: {
-            type: Type.ARRAY,
+  const response = await withGeminiRetry(() =>
+    ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Cours : ${courseTitle}\nNotions faibles détectées : ${weakNotions.join(', ')}`,
+      config: {
+        systemInstruction:
+          'Génère une liste de recommandations de révision priorisées en français pour les notions faibles détectées.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
             items: {
-              type: Type.OBJECT,
-              properties: {
-                priority: {
-                  type: Type.STRING,
-                  description: 'Prioritaire, Important, ou À consolider',
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  priority: {
+                    type: Type.STRING,
+                    description: 'Prioritaire, Important, ou À consolider',
+                  },
+                  notionName: { type: Type.STRING },
+                  sourceLabel: { type: Type.STRING },
+                  reason: { type: Type.STRING },
                 },
-                notionName: { type: Type.STRING },
-                sourceLabel: { type: Type.STRING },
-                reason: { type: Type.STRING },
+                required: ['priority', 'notionName', 'sourceLabel', 'reason'],
               },
-              required: ['priority', 'notionName', 'sourceLabel', 'reason'],
             },
           },
+          required: ['items'],
         },
-        required: ['items'],
       },
-    },
-  });
+    })
+  );
 
   const parsed = JSON.parse((response.text ?? '{"items":[]}').trim()) as {
     items?: Array<{
