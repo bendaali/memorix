@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Generator
 
 import bcrypt
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import create_engine, func, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.models import (
@@ -251,7 +252,68 @@ def recalculate_mastery(db: Session, user_id: str) -> None:
     db.commit()
 
 
+_LEGACY_TABLES_TO_RESET = (
+    "document_chunks",
+    "mastery_evolution",
+    "recommendations",
+    "flashcards",
+    "mastery_nodes",
+    "quizzes",
+    "sessions_rag",
+    "documents",
+    "cours",
+    "matieres",
+    "utilisateurs",
+)
+
+
+def _needs_legacy_schema_reset() -> bool:
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    if not existing_tables:
+        return False
+
+    for table_name in ("documents", "utilisateurs", "cours", "matieres"):
+        if table_name not in existing_tables:
+            continue
+        cols = {c["name"]: c for c in inspector.get_columns(table_name)}
+        id_col = cols.get("id")
+        if id_col and "uuid" in str(id_col.get("type", "")).lower():
+            return True
+
+    if "utilisateurs" in existing_tables:
+        user_cols = {c["name"] for c in inspector.get_columns("utilisateurs")}
+        if "full_name" not in user_cols:
+            return True
+
+    if "documents" in existing_tables:
+        doc_cols = {c["name"] for c in inspector.get_columns("documents")}
+        if "steps_completed_json" not in doc_cols:
+            return True
+
+    return False
+
+
 def init_db_and_seed() -> None:
+    last_err: Exception | None = None
+    for attempt in range(5):
+        try:
+            with engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            break
+        except Exception as err:
+            last_err = err
+            if attempt < 4:
+                time.sleep(1.0)
+            else:
+                raise last_err
+
+    if _needs_legacy_schema_reset():
+        print("[DB] Legacy UUID schema detected — resetting tables to Memorix v2 schema.")
+        with engine.begin() as conn:
+            for tbl in _LEGACY_TABLES_TO_RESET:
+                conn.execute(text(f'DROP TABLE IF EXISTS "{tbl}" CASCADE'))
+
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:

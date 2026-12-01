@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
-import fitz  # PyMuPDF
+import pymupdf
 from dotenv import load_dotenv
 from fastapi import (
     BackgroundTasks,
@@ -181,7 +181,7 @@ class FlashcardReviewBody(BaseModel):
 # ---------------- BACKGROUND INGESTION ----------------
 def _extract_pdf_pages_pymupdf(raw_bytes: bytes) -> list[str]:
     pages: list[str] = []
-    with fitz.open(stream=raw_bytes, filetype="pdf") as pdf:
+    with pymupdf.open(stream=raw_bytes, filetype="pdf") as pdf:
         for page in pdf:
             txt = (page.get_text("text") or "").strip()
             if txt:
