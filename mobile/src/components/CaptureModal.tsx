@@ -1,4 +1,9 @@
-import { Audio } from 'expo-av';
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import {
@@ -16,7 +21,7 @@ import {
   Upload,
   X,
 } from 'lucide-react-native';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -75,8 +80,8 @@ export function CaptureModal({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Voice Note refs (expo-av)
-  const recordingRef = useRef<Audio.Recording | null>(null);
+  // Voice Note recorder (expo-audio, Expo SDK 58)
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
   const [recordingState, setRecordingState] = useState<
     'idle' | 'recording' | 'ready'
   >('idle');
@@ -256,7 +261,7 @@ export function CaptureModal({
     setElapsedSec(0);
     setRecordedUri(null);
     try {
-      const perm = await Audio.requestPermissionsAsync();
+      const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
         setError(
           'Microphone refusé. Vous pouvez importer un fichier audio ci-dessous.'
@@ -264,14 +269,12 @@ export function CaptureModal({
         setRecordingState('idle');
         return;
       }
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
       });
-      const { recording } = await Audio.Recording.createAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
-      recordingRef.current = recording;
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
       setRecordingState('recording');
     } catch {
       setError(
@@ -282,11 +285,9 @@ export function CaptureModal({
   };
 
   const stopVoiceRecording = async () => {
-    if (!recordingRef.current) return;
     try {
-      await recordingRef.current.stopAndUnloadAsync();
-      const uri = recordingRef.current.getURI();
-      recordingRef.current = null;
+      await audioRecorder.stop();
+      const uri = audioRecorder.uri;
       if (uri) {
         setRecordedUri(uri);
         setRecordingState('ready');
@@ -328,9 +329,8 @@ export function CaptureModal({
   };
 
   const handleCloseModal = () => {
-    if (recordingRef.current) {
-      void recordingRef.current.stopAndUnloadAsync().catch(() => {});
-      recordingRef.current = null;
+    if (recordingState === 'recording') {
+      void audioRecorder.stop().catch(() => {});
     }
     setActiveDoc(null);
     setSourceMode('menu');

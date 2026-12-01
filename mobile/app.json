@@ -35,9 +35,10 @@
         }
       ],
       [
-        "expo-av",
+        "expo-audio",
         {
-          "microphonePermission": "Memorix utilise le microphone pour enregistrer vos notes vocales."
+          "microphonePermission": "Memorix utilise le microphone pour enregistrer vos notes vocales.",
+          "recordAudioAndroid": true
         }
       ]
     ]

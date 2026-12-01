@@ -1,4 +1,9 @@
-import { Audio } from 'expo-av';
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from 'expo-audio';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -12,7 +17,7 @@ import {
   Square,
   X,
 } from 'lucide-react-native';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
@@ -63,9 +68,9 @@ export function AssistantView({
     null
   );
 
-  // Voice dictation using expo-av
+  // Voice dictation using expo-audio (Expo SDK 58)
   const [dictating, setDictating] = useState(false);
-  const recordingRef = useRef<Audio.Recording | null>(null);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 
   useEffect(() => {
     if (initialCourseId) setSelectedCourseId(initialCourseId);
@@ -124,12 +129,11 @@ export function AssistantView({
   };
 
   const toggleDictation = async () => {
-    if (dictating && recordingRef.current) {
+    if (dictating) {
       setDictating(false);
       try {
-        await recordingRef.current.stopAndUnloadAsync();
-        const uri = recordingRef.current.getURI();
-        recordingRef.current = null;
+        await audioRecorder.stop();
+        const uri = audioRecorder.uri;
         if (uri) {
           const res = await api.transcribeAudio({
             uri,
@@ -148,19 +152,17 @@ export function AssistantView({
 
     try {
       setError(null);
-      const perm = await Audio.requestPermissionsAsync();
+      const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
         setError('Autorisation microphone requise pour la dictée vocale.');
         return;
       }
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
       });
-      const { recording } = await Audio.Recording.createAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
-      recordingRef.current = recording;
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
       setDictating(true);
     } catch {
       setError('Microphone indisponible pour la dictée vocale.');
