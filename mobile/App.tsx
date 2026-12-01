@@ -1,5 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Audio } from 'expo-av';
+import {
+  AudioModule,
+  RecordingPresets,
+  setAudioModeAsync,
+  useAudioRecorder,
+  useAudioRecorderState,
+} from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import { StatusBar } from 'expo-status-bar';
@@ -79,7 +85,8 @@ export default function App() {
   const [textNoteInput, setTextNoteInput] = useState('');
   const [captureBusy, setCaptureBusy] = useState(false);
   const [captureMsg, setCaptureMsg] = useState<string | null>(null);
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
+  const audioRecorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorderState = useAudioRecorderState(audioRecorder);
 
   // Assistant RAG state
   const [ragCourseId, setRagCourseId] = useState<string | null>(null);
@@ -285,13 +292,12 @@ export default function App() {
   const handleToggleAudioRecord = async () => {
     if (!captureCourseId) return;
     setCaptureMsg(null);
-    if (recording) {
+    if (recorderState.isRecording) {
       setCaptureBusy(true);
       try {
-        await recording.stopAndUnloadAsync();
-        await Audio.setAudioModeAsync({ allowsRecordingIOS: false });
-        const uri = recording.getURI();
-        setRecording(null);
+        await audioRecorder.stop();
+        await setAudioModeAsync({ allowsRecording: false });
+        const uri = audioRecorder.uri;
         if (!uri) throw new Error('Enregistrement audio introuvable.');
         setCaptureMsg('Transcription audio en cours...');
         const uploadRes = await mobileApi.uploadFile({
@@ -313,19 +319,17 @@ export default function App() {
     }
 
     try {
-      const perm = await Audio.requestPermissionsAsync();
+      const perm = await AudioModule.requestRecordingPermissionsAsync();
       if (!perm.granted) {
         setCaptureMsg('Permission microphone refusée.');
         return;
       }
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
       });
-      const { recording: rec } = await Audio.Recording.createAsync(
-        Audio.RecordingOptionsPresets.HIGH_QUALITY
-      );
-      setRecording(rec);
+      await audioRecorder.prepareToRecordAsync();
+      audioRecorder.record();
       setCaptureMsg('Enregistrement en cours... Appuyez à nouveau pour arrêter.');
     } catch (err) {
       setCaptureMsg((err as Error).message);
@@ -1194,18 +1198,20 @@ export default function App() {
               <TouchableOpacity
                 style={[
                   styles.captureTile,
-                  recording && { borderColor: STUDY_NIGHT.danger },
+                  recorderState.isRecording && { borderColor: STUDY_NIGHT.danger },
                 ]}
                 disabled={captureBusy}
                 onPress={handleToggleAudioRecord}
               >
                 <Ionicons
-                  name={recording ? 'stop-circle' : 'mic-outline'}
+                  name={recorderState.isRecording ? 'stop-circle' : 'mic-outline'}
                   size={22}
-                  color={recording ? STUDY_NIGHT.danger : STUDY_NIGHT.warning}
+                  color={
+                    recorderState.isRecording ? STUDY_NIGHT.danger : STUDY_NIGHT.warning
+                  }
                 />
                 <Text style={styles.captureTileText}>
-                  {recording ? 'Arrêter audio' : 'Note vocale'}
+                  {recorderState.isRecording ? 'Arrêter audio' : 'Note vocale'}
                 </Text>
               </TouchableOpacity>
             </View>

@@ -29,9 +29,10 @@
         }
       ],
       [
-        "expo-av",
+        "expo-audio",
         {
-          "microphonePermission": "Autoriser Memorix à enregistrer vos notes vocales."
+          "microphonePermission": "Autoriser Memorix à enregistrer vos notes vocales.",
+          "recordAudioAndroid": true
         }
       ],
       "expo-document-picker"
