@@ -163,15 +163,22 @@ export default function App() {
     count = 5
   ) => {
     setQuizError(null);
-    if (isOffline) {
+
+    const openCachedQuiz = (): boolean => {
       const cached = loadOfflineCache().cachedQuizzes || [];
       const match = cached.find((q) => q.courseId === courseId) || cached[0];
       if (match) {
         playWhoosh();
         setActiveQuiz({ ...match, scoreObtained: null, corrections: [] });
-        return;
+        return true;
       }
-      setQuizError('Aucun quiz en cache pour le mode hors connexion.');
+      return false;
+    };
+
+    if (isOffline) {
+      if (!openCachedQuiz()) {
+        setQuizError('Aucun quiz en cache pour le mode hors connexion.');
+      }
       return;
     }
 
@@ -181,8 +188,10 @@ export default function App() {
       const res = await api.generateQuiz({ courseId, weakNotions, count });
       playWhoosh();
       setActiveQuiz(res.quiz);
-    } catch (err) {
-      setQuizError((err as Error).message);
+    } catch {
+      if (!openCachedQuiz()) {
+        setQuizError('Aucun quiz en cache disponible pour ce cours.');
+      }
     } finally {
       setGeneratingQuiz(false);
     }

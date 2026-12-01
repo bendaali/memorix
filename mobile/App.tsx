@@ -6,13 +6,15 @@ import {
   Moon,
   PieChart,
   Plus,
+  RefreshCw,
   Sun,
   User,
   WifiOff,
 } from 'lucide-react-native';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -31,14 +33,19 @@ import { ProfileView } from './src/components/ProfileView';
 import { ProgressionView } from './src/components/ProgressionView';
 import { QuizRunnerView } from './src/components/QuizRunnerView';
 import {
+  ApiHttpError,
+  BOOT_TIMEOUT_MS,
   api,
+  getApiBaseUrl,
   getStoredToken,
+  isConnectionError,
   loadOfflineCache,
   setStoredToken,
 } from './src/lib/api';
 import {
   initSoundPreference,
   playPop,
+  playSuccess,
   playTap,
   playWhoosh,
 } from './src/lib/sound';
@@ -88,9 +95,23 @@ function MemorixShell() {
   const [generatingQuiz, setGeneratingQuiz] = useState(false);
   const [quizError, setQuizError] = useState<string | null>(null);
 
+  const [backendOffline, setBackendOffline] = useState(false);
   const [offlineSimulated, setOfflineSimulated] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [reconnectFeedback, setReconnectFeedback] = useState<string | null>(
+    null
+  );
+  const [bootStatus, setBootStatus] = useState(
+    'Connexion au serveur Memorix…'
+  );
+  const [bootSlow, setBootSlow] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [hasCachedSession, setHasCachedSession] = useState(false);
+  const [authInitialError, setAuthInitialError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const isOffline = offlineSimulated;
+
+  const isOffline = backendOffline || offlineSimulated;
+  const reconnectInFlight = useRef(false);
 
   const theme = useAppTheme(user?.themePreference || 'dark');
 
@@ -112,69 +133,206 @@ function MemorixShell() {
     [activeTab]
   );
 
+  const fetchLiveData = useCallback(async (timeoutMs?: number) => {
+    const [dashRes, progRes] = await Promise.all([
+      api.dashboard(timeoutMs),
+      api.progression(timeoutMs),
+    ]);
+    setDashboard(dashRes);
+    setProgression(progRes);
+    setUser(dashRes.user);
+    setBackendOffline(false);
+  }, []);
+
   const refreshData = useCallback(async () => {
-    if (isOffline) {
+    if (offlineSimulated || backendOffline) {
       const cache = await loadOfflineCache();
       if (cache.dashboard) setDashboard(cache.dashboard);
       if (cache.progression) setProgression(cache.progression);
       return;
     }
-    const [dashRes, progRes] = await Promise.all([
-      api.dashboard(),
-      api.progression(),
-    ]);
-    setDashboard(dashRes);
-    setProgression(progRes);
-    setUser(dashRes.user);
-  }, [isOffline]);
+    try {
+      await fetchLiveData();
+    } catch (err) {
+      if (isConnectionError(err)) {
+        setBackendOffline(true);
+        const cache = await loadOfflineCache();
+        if (cache.dashboard) setDashboard(cache.dashboard);
+        if (cache.progression) setProgression(cache.progression);
+        return;
+      }
+      throw err;
+    }
+  }, [offlineSimulated, backendOffline, fetchLiveData]);
 
-  // Initial JWT Session Check (Splash)
+  const enterOfflineFromCache = useCallback(async () => {
+    const cache = await loadOfflineCache();
+    if (cache.dashboard) {
+      setDashboard(cache.dashboard);
+      setProgression(cache.progression || null);
+      setUser(cache.dashboard.user);
+      setBackendOffline(true);
+      setBootError(null);
+      setBooting(false);
+      return true;
+    }
+    return false;
+  }, []);
+
+  const attemptReconnect = useCallback(
+    async (options?: { forceClearSimulated?: boolean; silent?: boolean }) => {
+      if (reconnectInFlight.current) return false;
+      reconnectInFlight.current = true;
+      if (!options?.silent) {
+        setReconnecting(true);
+        setReconnectFeedback(null);
+      }
+      try {
+        await api.health(3500);
+        const token = await getStoredToken();
+        if (token) {
+          await api.me(4500);
+          await fetchLiveData(6000);
+        }
+        setBackendOffline(false);
+        if (options?.forceClearSimulated) {
+          setOfflineSimulated(false);
+        }
+        setReconnectFeedback(null);
+        if (!options?.silent) {
+          playSuccess();
+        }
+        return true;
+      } catch (err) {
+        if (err instanceof ApiHttpError && err.status === 401) {
+          await setStoredToken(null);
+          setBackendOffline(false);
+          setOfflineSimulated(false);
+          setUser(null);
+          setDashboard(null);
+          setProgression(null);
+          return false;
+        }
+        if (!options?.silent) {
+          setReconnectFeedback(
+            `Serveur toujours inaccessible (${getApiBaseUrl()})`
+          );
+        }
+        return false;
+      } finally {
+        reconnectInFlight.current = false;
+        if (!options?.silent) {
+          setReconnecting(false);
+        }
+      }
+    },
+    [fetchLiveData]
+  );
+
+  // Auto-clear transient reconnect error feedback
   useEffect(() => {
-    let mounted = true;
-    void (async () => {
-      const token = await getStoredToken();
-      if (!token) {
-        setTimeout(() => {
-          if (mounted) setBooting(false);
-        }, 450);
+    if (!reconnectFeedback) return;
+    const t = setTimeout(() => setReconnectFeedback(null), 4000);
+    return () => clearTimeout(t);
+  }, [reconnectFeedback]);
+
+  // Initial JWT Session Check (Splash) with fast timeout & clear feedback
+  const runBootSequence = useCallback(async () => {
+    setBooting(true);
+    setBootError(null);
+    setBootSlow(false);
+    setBootStatus('Connexion au serveur Memorix…');
+
+    const [token, cache] = await Promise.all([
+      getStoredToken(),
+      loadOfflineCache(),
+    ]);
+    const cacheAvailable = Boolean(cache.dashboard);
+    setHasCachedSession(cacheAvailable);
+
+    if (!token) {
+      setTimeout(() => setBooting(false), 320);
+      return;
+    }
+
+    const slowTimer = setTimeout(() => {
+      setBootSlow(true);
+      setBootStatus('Le serveur tarde à répondre…');
+    }, 1500);
+
+    try {
+      const me = await api.me(BOOT_TIMEOUT_MS);
+      setBootStatus('Chargement de vos cours…');
+      setUser(me.user);
+      await fetchLiveData(6000);
+      setBackendOffline(false);
+      setAuthInitialError(null);
+      setBooting(false);
+    } catch (err) {
+      if (err instanceof ApiHttpError && err.status === 401) {
+        await setStoredToken(null);
+        setUser(null);
+        setBooting(false);
         return;
       }
 
-      try {
-        const me = await api.me();
-        if (!mounted) return;
-        setUser(me.user);
-        await refreshData();
-      } catch {
-        const cache = await loadOfflineCache();
-        if (mounted && cache.dashboard) {
-          setDashboard(cache.dashboard);
-          setProgression(cache.progression || null);
-          setUser(cache.dashboard.user);
-          setOfflineSimulated(true);
-        } else if (mounted) {
-          await setStoredToken(null);
-          setUser(null);
-        }
-      } finally {
-        if (mounted) setBooting(false);
+      if (cacheAvailable && cache.dashboard) {
+        setDashboard(cache.dashboard);
+        setProgression(cache.progression || null);
+        setUser(cache.dashboard.user);
+        setBackendOffline(true);
+        setBooting(false);
+      } else {
+        setBootError(
+          (err as Error)?.message ||
+            `Impossible de joindre le serveur Memorix (${getApiBaseUrl()}).`
+        );
       }
-    })();
+    } finally {
+      clearTimeout(slowTimer);
+    }
+  }, [fetchLiveData]);
+
+  useEffect(() => {
+    void runBootSequence();
+  }, [runBootSequence]);
+
+  // Auto-reconnect when app returns to foreground or while backend is offline
+  useEffect(() => {
+    if (!backendOffline || offlineSimulated || !user) return;
+
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void attemptReconnect({ silent: true });
+      }
+    });
+
+    const poll = setInterval(() => {
+      void attemptReconnect({ silent: true });
+    }, 12000);
 
     return () => {
-      mounted = false;
+      sub.remove();
+      clearInterval(poll);
     };
-  }, [refreshData]);
+  }, [backendOffline, offlineSimulated, user, attemptReconnect]);
 
   const handleAuthenticated = async (authedUser: UserProfile) => {
+    setBackendOffline(false);
+    setOfflineSimulated(false);
+    setAuthInitialError(null);
     setUser(authedUser);
-    await refreshData();
+    await fetchLiveData();
   };
 
   const handlePullRefresh = async () => {
     setRefreshing(true);
     try {
-      await refreshData();
+      if (backendOffline && !offlineSimulated) {
+        await attemptReconnect({ silent: false });
+      } else {
+        await refreshData();
+      }
     } catch {
       // keep existing state on transient error
     } finally {
@@ -188,16 +346,24 @@ function MemorixShell() {
     count = 5
   ) => {
     setQuizError(null);
-    if (isOffline) {
+
+    const openCachedQuiz = async (): Promise<boolean> => {
       const cache = await loadOfflineCache();
       const cached = cache.cachedQuizzes || [];
       const match = cached.find((q) => q.courseId === courseId) || cached[0];
       if (match) {
         playWhoosh();
         setActiveQuiz({ ...match, scoreObtained: null, corrections: [] });
-        return;
+        return true;
       }
-      setQuizError('Aucun quiz en cache pour le mode hors connexion.');
+      return false;
+    };
+
+    if (isOffline) {
+      const opened = await openCachedQuiz();
+      if (!opened) {
+        setQuizError('Aucun quiz en cache pour le mode hors connexion.');
+      }
       return;
     }
 
@@ -207,8 +373,11 @@ function MemorixShell() {
       const res = await api.generateQuiz({ courseId, weakNotions, count });
       playWhoosh();
       setActiveQuiz(res.quiz);
-    } catch (err) {
-      setQuizError((err as Error).message);
+    } catch {
+      const opened = await openCachedQuiz();
+      if (!opened) {
+        setQuizError('Aucun quiz en cache disponible pour ce cours.');
+      }
     } finally {
       setGeneratingQuiz(false);
     }
@@ -243,14 +412,29 @@ function MemorixShell() {
     setProgression(null);
     setActiveQuiz(null);
     setActiveTab('accueil');
+    setBackendOffline(false);
     setOfflineSimulated(false);
+    setReconnectFeedback(null);
   };
 
   if (booting) {
     return (
       <>
         <StatusBar style="light" />
-        <SplashView />
+        <SplashView
+          statusText={bootStatus}
+          apiUrl={getApiBaseUrl()}
+          slowWarning={bootSlow}
+          errorMessage={bootError}
+          canContinueOffline={hasCachedSession}
+          onRetry={() => void runBootSequence()}
+          onContinueOffline={() => void enterOfflineFromCache()}
+          onGoToLogin={() => {
+            setAuthInitialError(bootError);
+            setBootError(null);
+            setBooting(false);
+          }}
+        />
       </>
     );
   }
@@ -261,6 +445,7 @@ function MemorixShell() {
         <StatusBar style={theme.isDark ? 'light' : 'dark'} />
         <AuthView
           theme={theme}
+          initialError={authInitialError}
           onAuthenticated={(u) => void handleAuthenticated(u)}
         />
       </>
@@ -274,13 +459,45 @@ function MemorixShell() {
     >
       <StatusBar style={theme.isDark ? 'light' : 'dark'} />
 
-      {/* Offline Banner */}
+      {/* Offline Banner with Reconnect Action */}
       {isOffline && (
-        <View style={styles.offlineBanner}>
-          <WifiOff size={15} color="#020617" />
-          <Text style={styles.offlineBannerText}>
-            Hors connexion · consultation seule (quiz en cache disponibles)
-          </Text>
+        <View style={styles.offlineBannerWrap}>
+          <View style={styles.offlineBanner}>
+            <View style={styles.offlineBannerLeft}>
+              <WifiOff size={15} color="#020617" />
+              <Text numberOfLines={2} style={styles.offlineBannerText}>
+                {offlineSimulated
+                  ? 'Mode hors connexion simulé'
+                  : 'Serveur hors ligne · mode cache'}
+              </Text>
+            </View>
+            <Pressable
+              disabled={reconnecting}
+              onPress={() => {
+                playTap();
+                void attemptReconnect({ forceClearSimulated: true });
+              }}
+              accessibilityLabel="Reconnecter au serveur"
+              style={({ pressed }) => [
+                styles.reconnectBtn,
+                { opacity: reconnecting || pressed ? 0.75 : 1 },
+              ]}
+            >
+              {reconnecting ? (
+                <ActivityIndicator size="small" color="#FEF3C7" />
+              ) : (
+                <RefreshCw size={13} color="#FEF3C7" />
+              )}
+              <Text style={styles.reconnectBtnText}>
+                {reconnecting ? 'Connexion…' : 'Reconnecter'}
+              </Text>
+            </Pressable>
+          </View>
+          {reconnectFeedback && (
+            <Text style={styles.reconnectFeedbackText}>
+              {reconnectFeedback}
+            </Text>
+          )}
         </View>
       )}
 
@@ -473,7 +690,13 @@ function MemorixShell() {
               offlineSimulated={offlineSimulated}
               onToggleOfflineSimulated={() => {
                 playTap();
-                setOfflineSimulated((v) => !v);
+                setOfflineSimulated((prev) => {
+                  const next = !prev;
+                  if (!next) {
+                    void attemptReconnect({ forceClearSimulated: true });
+                  }
+                  return next;
+                });
               }}
               onUserUpdated={(updated) => setUser(updated)}
               onSubjectsRefresh={() => void refreshData()}
@@ -646,18 +869,47 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
-  offlineBanner: {
+  offlineBannerWrap: {
     backgroundColor: '#F59E0B',
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingVertical: 8,
+    gap: 4,
+  },
+  offlineBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  offlineBannerLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
   },
   offlineBannerText: {
+    flex: 1,
     color: '#020617',
     fontSize: 12,
+    fontWeight: '700',
+  },
+  reconnectBtn: {
+    backgroundColor: '#0F172A',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  reconnectBtnText: {
+    color: '#FEF3C7',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  reconnectFeedbackText: {
+    color: '#451A03',
+    fontSize: 11,
     fontWeight: '600',
   },
   header: {

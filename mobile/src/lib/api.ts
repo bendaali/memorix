@@ -112,11 +112,175 @@ export interface ReactNativeFilePayload {
   uri: string;
   name: string;
   type: string;
+  base64?: string;
 }
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+export const BOOT_TIMEOUT_MS = 4000;
+export const DEFAULT_TIMEOUT_MS = 10000;
+export const LONG_TIMEOUT_MS = 60000;
+const MAX_BASE64_BYTES = 16 * 1024 * 1024;
+
+export class ApiNetworkError extends Error {
+  readonly isNetworkError = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiNetworkError';
+  }
+}
+
+export class ApiTimeoutError extends Error {
+  readonly isTimeoutError = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiTimeoutError';
+  }
+}
+
+export class ApiHttpError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
+export function isConnectionError(err: unknown): boolean {
+  return err instanceof ApiNetworkError || err instanceof ApiTimeoutError;
+}
+
+function sanitizeFilename(name: string | undefined, fallback: string): string {
+  const cleaned = (name || fallback).replace(/[\\/]/g, '_').trim();
+  return cleaned || fallback;
+}
+
+function normalizeMimeType(
+  mimeType: string | undefined,
+  docType?: DocumentType,
+  filename?: string
+): string {
+  const raw = (mimeType || '').trim().toLowerCase();
+  if (raw && raw.includes('/') && raw !== 'application/octet-stream') {
+    return raw;
+  }
+  const lower = (filename || '').toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.txt') || lower.endsWith('.md')) return 'text/plain';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.m4a') || lower.endsWith('.aac')) return 'audio/m4a';
+  if (docType === 'IMAGE_OCR') return 'image/jpeg';
+  if (docType === 'AUDIO_STT') return 'audio/m4a';
+  return 'application/pdf';
+}
+
+function readLocalUriAsBase64(uri: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const xhr = new XMLHttpRequest();
+      xhr.onload = () => {
+        const blob = xhr.response as Blob | null;
+        if (!blob || (typeof blob.size === 'number' && blob.size > MAX_BASE64_BYTES)) {
+          resolve(null);
+          return;
+        }
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const result = typeof reader.result === 'string' ? reader.result : '';
+          if (!result) {
+            resolve(null);
+            return;
+          }
+          const idx = result.indexOf(',');
+          resolve(idx >= 0 ? result.slice(idx + 1) : result);
+        };
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      };
+      xhr.onerror = () => resolve(null);
+      xhr.onabort = () => resolve(null);
+      xhr.responseType = 'blob';
+      xhr.open('GET', uri, true);
+      xhr.send(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function uploadMultipartViaXhr<T>(
+  path: string,
+  form: FormData,
+  timeoutMs = LONG_TIMEOUT_MS
+): Promise<T> {
   const token = await getStoredToken();
-  const headers: Record<string, string> = {};
+  const url = `${getApiBaseUrl()}${path}`;
+
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.timeout = timeoutMs;
+    xhr.setRequestHeader('Accept', 'application/json');
+    if (token) {
+      xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    }
+
+    xhr.onload = () => {
+      let data: (T & { error?: string; detail?: string }) | null = null;
+      try {
+        data = xhr.responseText
+          ? (JSON.parse(xhr.responseText) as T & {
+              error?: string;
+              detail?: string;
+            })
+          : null;
+      } catch {
+        data = null;
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300 && data) {
+        resolve(data);
+        return;
+      }
+      const msg =
+        data?.error ||
+        (typeof data?.detail === 'string' ? data.detail : null) ||
+        `Erreur serveur (${xhr.status})`;
+      reject(new ApiHttpError(xhr.status || 500, msg));
+    };
+
+    xhr.ontimeout = () => {
+      reject(
+        new ApiTimeoutError(
+          `Délai d'envoi dépassé (${Math.round(timeoutMs / 1000)}s) vers ${getApiBaseUrl()}.`
+        )
+      );
+    };
+
+    xhr.onerror = () => {
+      reject(
+        new ApiNetworkError(
+          `Impossible d'envoyer le fichier vers l'API Memorix (${getApiBaseUrl()}).`
+        )
+      );
+    };
+
+    xhr.send(form as unknown as Document);
+  });
+}
+
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<T> {
+  const token = await getStoredToken();
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
 
   if (init.headers) {
     Object.assign(headers, init.headers as Record<string, string>);
@@ -129,14 +293,31 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers['Content-Type'] = 'application/json';
   }
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
   const url = `${getApiBaseUrl()}${path}`;
   let res: Response;
   try {
-    res = await fetch(url, { ...init, headers });
-  } catch {
-    throw new Error(
+    res = await fetch(url, {
+      ...init,
+      headers,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const isAbort =
+      (err as { name?: string })?.name === 'AbortError' ||
+      controller.signal.aborted;
+    if (isAbort) {
+      throw new ApiTimeoutError(
+        `Le serveur Memorix (${getApiBaseUrl()}) ne répond pas après ${Math.round(timeoutMs / 1000)}s.`
+      );
+    }
+    throw new ApiNetworkError(
       `Impossible de joindre l'API Memorix (${getApiBaseUrl()}). Vérifiez que le backend FastAPI est démarré sur le port 8000.`
     );
+  } finally {
+    clearTimeout(timer);
   }
 
   let data: (T & { error?: string; detail?: string }) | null = null;
@@ -144,20 +325,30 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     data = (await res.json()) as T & { error?: string; detail?: string };
   } catch {
     if (!res.ok) {
-      throw new Error(`Erreur serveur (${res.status})`);
+      throw new ApiHttpError(res.status, `Erreur serveur (${res.status})`);
     }
-    throw new Error('Réponse serveur invalide.');
+    throw new ApiHttpError(res.status, 'Réponse serveur invalide.');
   }
 
   if (!res.ok) {
-    throw new Error(
-      data?.error || data?.detail || `Erreur serveur (${res.status})`
-    );
+    const detail =
+      data?.error ||
+      (typeof data?.detail === 'string' ? data.detail : null) ||
+      `Erreur serveur (${res.status})`;
+    throw new ApiHttpError(res.status, detail);
   }
   return data;
 }
 
 export const api = {
+  health(timeoutMs = 3500) {
+    return apiFetch<{ status: string; service?: string }>(
+      '/api/health',
+      { method: 'GET' },
+      timeoutMs
+    );
+  },
+
   register(payload: {
     fullName: string;
     email: string;
@@ -177,8 +368,8 @@ export const api = {
     });
   },
 
-  me() {
-    return apiFetch<{ user: UserProfile }>('/api/auth/me');
+  me(timeoutMs = DEFAULT_TIMEOUT_MS) {
+    return apiFetch<{ user: UserProfile }>('/api/auth/me', {}, timeoutMs);
   },
 
   updatePreferences(payload: Partial<UserProfile>) {
@@ -188,14 +379,18 @@ export const api = {
     });
   },
 
-  async dashboard() {
-    const data = await apiFetch<DashboardPayload>('/api/dashboard');
+  async dashboard(timeoutMs = DEFAULT_TIMEOUT_MS) {
+    const data = await apiFetch<DashboardPayload>('/api/dashboard', {}, timeoutMs);
     await saveOfflineCache({ dashboard: data });
     return data;
   },
 
-  async progression() {
-    const data = await apiFetch<ProgressionPayload>('/api/progression');
+  async progression(timeoutMs = DEFAULT_TIMEOUT_MS) {
+    const data = await apiFetch<ProgressionPayload>(
+      '/api/progression',
+      {},
+      timeoutMs
+    );
     await saveOfflineCache({ progression: data });
     return data;
   },
@@ -235,33 +430,101 @@ export const api = {
   summarizeCourse(courseId: string) {
     return apiFetch<{ summary: Course['summary'] }>(
       `/api/courses/${courseId}/summarize`,
-      { method: 'POST' }
+      { method: 'POST' },
+      LONG_TIMEOUT_MS
     );
   },
 
-  uploadDocument(payload: {
+  async uploadDocument(payload: {
     courseId: string;
     docType: DocumentType;
     file?: ReactNativeFilePayload;
     filename?: string;
     textNote?: string;
   }) {
-    const form = new FormData();
-    form.append('courseId', payload.courseId);
-    form.append('docType', payload.docType);
-    if (payload.filename) form.append('filename', payload.filename);
-    if (payload.textNote) form.append('textNote', payload.textNote);
-    if (payload.file) {
-      form.append('file', {
-        uri: payload.file.uri,
-        name: payload.file.name,
-        type: payload.file.type,
-      } as unknown as Blob);
-    }
-    return apiFetch<{ taskId: string; document: DocumentRecord }>(
-      '/api/documents/upload',
-      { method: 'POST', body: form }
+    const safeName = sanitizeFilename(
+      payload.filename || payload.file?.name,
+      payload.docType === 'IMAGE_OCR'
+        ? 'scan_cours.jpg'
+        : payload.docType === 'AUDIO_STT'
+          ? 'note_vocale.m4a'
+          : 'document_cours.pdf'
     );
+
+    const buildMultipartForm = (): FormData => {
+      const form = new FormData();
+      form.append('courseId', payload.courseId);
+      form.append('docType', payload.docType);
+      form.append('filename', safeName);
+      if (payload.textNote) form.append('textNote', payload.textNote);
+      if (payload.file) {
+        form.append('file', {
+          uri: payload.file.uri,
+          name: safeName,
+          type: normalizeMimeType(payload.file.type, payload.docType, safeName),
+        } as unknown as Blob);
+      }
+      return form;
+    };
+
+    // Prefer JSON upload (/api/documents/upload-json) which bypasses React Native FormData/OkHttp issues.
+    // Falls back cleanly to XHR multipart (/api/documents/upload) if the file is >16MB or backend hasn't updated yet.
+    let fileBase64: string | null = null;
+    if (payload.file) {
+      fileBase64 =
+        payload.file.base64 || (await readLocalUriAsBase64(payload.file.uri));
+    }
+
+    const canUseJson = Boolean(
+      fileBase64 || (!payload.file && payload.textNote?.trim())
+    );
+
+    if (canUseJson) {
+      try {
+        return await apiFetch<{ taskId: string; document: DocumentRecord }>(
+          '/api/documents/upload-json',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              courseId: payload.courseId,
+              docType: payload.docType,
+              filename: safeName,
+              textNote: payload.textNote,
+              fileBase64: fileBase64 || undefined,
+              mimeType: payload.file
+                ? normalizeMimeType(payload.file.type, payload.docType, safeName)
+                : 'text/plain',
+            }),
+          },
+          LONG_TIMEOUT_MS
+        );
+      } catch (err) {
+        // Only fall back to multipart XHR if the backend doesn't expose /upload-json yet (404/405)
+        if (!(err instanceof ApiHttpError && (err.status === 404 || err.status === 405))) {
+          throw err;
+        }
+      }
+    }
+
+    try {
+      return await uploadMultipartViaXhr<{
+        taskId: string;
+        document: DocumentRecord;
+      }>('/api/documents/upload', buildMultipartForm(), LONG_TIMEOUT_MS);
+    } catch (err) {
+      if (err instanceof ApiNetworkError) {
+        const backendReachable = await api
+          .health(2500)
+          .then(() => true)
+          .catch(() => false);
+        if (backendReachable) {
+          throw new Error(
+            "Le serveur Memorix est bien joignable, mais l'envoi du fichier a échoué. Vérifiez le format/la taille du fichier (max 20 Mo) ou redémarrez le backend FastAPI."
+          );
+        }
+      }
+      throw err;
+    }
   },
 
   documentStatus(docId: string) {
@@ -277,24 +540,55 @@ export const api = {
     );
   },
 
-  transcribeAudio(audioFile: ReactNativeFilePayload) {
+  async transcribeAudio(audioFile: ReactNativeFilePayload) {
+    const safeName = sanitizeFilename(audioFile.name, 'dictation.m4a');
+    const mimeType = normalizeMimeType(audioFile.type, 'AUDIO_STT', safeName);
+    const audioBase64 =
+      audioFile.base64 || (await readLocalUriAsBase64(audioFile.uri));
+
+    if (audioBase64) {
+      try {
+        return await apiFetch<{ text: string }>(
+          '/api/audio/transcribe-json',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              audioBase64,
+              mimeType,
+              filename: safeName,
+            }),
+          },
+          LONG_TIMEOUT_MS
+        );
+      } catch (err) {
+        if (!(err instanceof ApiHttpError && (err.status === 404 || err.status === 405))) {
+          throw err;
+        }
+      }
+    }
+
     const form = new FormData();
     form.append('audio', {
       uri: audioFile.uri,
-      name: audioFile.name,
-      type: audioFile.type,
+      name: safeName,
+      type: mimeType,
     } as unknown as Blob);
-    return apiFetch<{ text: string }>('/api/audio/transcribe', {
-      method: 'POST',
-      body: form,
-    });
+    return uploadMultipartViaXhr<{ text: string }>(
+      '/api/audio/transcribe',
+      form,
+      LONG_TIMEOUT_MS
+    );
   },
 
   askRag(question: string, courseId: string | null) {
-    return apiFetch<{ session: RagSession }>('/api/rag/ask', {
-      method: 'POST',
-      body: JSON.stringify({ question, courseId }),
-    });
+    return apiFetch<{ session: RagSession }>(
+      '/api/rag/ask',
+      {
+        method: 'POST',
+        body: JSON.stringify({ question, courseId }),
+      },
+      LONG_TIMEOUT_MS
+    );
   },
 
   async ragHistory(q = '') {
@@ -328,10 +622,14 @@ export const api = {
     weakNotions?: string[];
     count?: number;
   }) {
-    const data = await apiFetch<{ quiz: QuizSession }>('/api/quiz/generate', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    const data = await apiFetch<{ quiz: QuizSession }>(
+      '/api/quiz/generate',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      LONG_TIMEOUT_MS
+    );
     const cache = await loadOfflineCache();
     const existing = cache.cachedQuizzes || [];
     await saveOfflineCache({

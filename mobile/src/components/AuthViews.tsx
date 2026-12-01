@@ -1,7 +1,17 @@
-import { ArrowLeft, GraduationCap, Lock, ShieldCheck } from 'lucide-react-native';
-import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  GraduationCap,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  Wifi,
+  WifiOff,
+} from 'lucide-react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
+  Easing,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -12,11 +22,62 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { api, setStoredToken } from '../lib/api';
+import { api, getApiBaseUrl, setStoredToken } from '../lib/api';
 import type { AppTheme } from '../theme';
 import type { StudyLevel, UserProfile } from '../types/memorix';
 
-export function SplashView() {
+export interface SplashViewProps {
+  statusText?: string;
+  apiUrl?: string;
+  slowWarning?: boolean;
+  errorMessage?: string | null;
+  canContinueOffline?: boolean;
+  onRetry?: () => void;
+  onContinueOffline?: () => void;
+  onGoToLogin?: () => void;
+}
+
+export function SplashView({
+  statusText = 'Connexion au serveur Memorix…',
+  apiUrl,
+  slowWarning = false,
+  errorMessage = null,
+  canContinueOffline = false,
+  onRetry,
+  onContinueOffline,
+  onGoToLogin,
+}: SplashViewProps) {
+  const slideAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (errorMessage) return;
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(slideAnim, {
+          toValue: 1,
+          duration: 1100,
+          easing: Easing.inOut(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(slideAnim, {
+          toValue: 0,
+          duration: 1100,
+          easing: Easing.inOut(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ])
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [errorMessage, slideAnim]);
+
+  const translateX = slideAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [-20, 92],
+  });
+
+  const resolvedApi = apiUrl || getApiBaseUrl();
+
   return (
     <View style={styles.splashRoot}>
       <View style={styles.splashCircle}>
@@ -26,26 +87,118 @@ export function SplashView() {
       <Text style={styles.splashSubtitle}>
         Votre assistant d&apos;apprentissage intelligent
       </Text>
-      <View style={styles.splashBarTrack}>
-        <View style={styles.splashBarFill} />
-      </View>
+
+      {!errorMessage ? (
+        <>
+          <View style={styles.splashBarTrack}>
+            <Animated.View
+              style={[
+                styles.splashBarFill,
+                { transform: [{ translateX }] },
+              ]}
+            />
+          </View>
+          <Text style={styles.splashStatusText}>{statusText}</Text>
+          {slowWarning && (
+            <View style={styles.splashSlowBox}>
+              <Text style={styles.splashUrlText}>Serveur : {resolvedApi}</Text>
+              <View style={styles.splashActionsRow}>
+                {canContinueOffline && onContinueOffline && (
+                  <Pressable
+                    onPress={onContinueOffline}
+                    style={styles.splashSecondaryBtn}
+                  >
+                    <WifiOff size={14} color="#FDE68A" />
+                    <Text style={styles.splashSecondaryBtnText}>
+                      Mode hors ligne
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            </View>
+          )}
+        </>
+      ) : (
+        <View style={styles.splashErrorCard}>
+          <View style={styles.splashErrorHeader}>
+            <WifiOff size={18} color="#FBBF24" />
+            <Text style={styles.splashErrorTitle}>Serveur inaccessible</Text>
+          </View>
+          <Text style={styles.splashErrorBody}>{errorMessage}</Text>
+          <Text style={styles.splashUrlText}>API ciblée : {resolvedApi}</Text>
+          <View style={styles.splashErrorButtons}>
+            {onRetry && (
+              <Pressable onPress={onRetry} style={styles.splashPrimaryBtn}>
+                <RefreshCw size={15} color="#FFFFFF" />
+                <Text style={styles.splashPrimaryBtnText}>Réessayer</Text>
+              </Pressable>
+            )}
+            {canContinueOffline && onContinueOffline && (
+              <Pressable
+                onPress={onContinueOffline}
+                style={styles.splashSecondaryBtn}
+              >
+                <WifiOff size={14} color="#FDE68A" />
+                <Text style={styles.splashSecondaryBtnText}>
+                  Continuer hors ligne
+                </Text>
+              </Pressable>
+            )}
+            {!canContinueOffline && onGoToLogin && (
+              <Pressable
+                onPress={onGoToLogin}
+                style={styles.splashSecondaryBtn}
+              >
+                <Text style={styles.splashSecondaryBtnText}>
+                  Écran de connexion
+                </Text>
+              </Pressable>
+            )}
+          </View>
+        </View>
+      )}
     </View>
   );
 }
 
 interface AuthViewProps {
   theme: AppTheme;
+  initialError?: string | null;
   onAuthenticated: (user: UserProfile) => void;
 }
 
-export function AuthView({ theme, onAuthenticated }: AuthViewProps) {
+export function AuthView({
+  theme,
+  initialError = null,
+  onAuthenticated,
+}: AuthViewProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('etudiant@supcom.tn');
   const [password, setPassword] = useState('memorix2026');
   const [studyLevel, setStudyLevel] = useState<StudyLevel>('Master');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
+  const [serverState, setServerState] = useState<
+    'checking' | 'online' | 'offline'
+  >('checking');
+
+  const checkServer = useCallback(async () => {
+    setServerState('checking');
+    try {
+      await api.health(3000);
+      setServerState('online');
+      setError((prev) =>
+        prev && prev.includes('Impossible de joindre') ? null : prev
+      );
+    } catch {
+      setServerState('offline');
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkServer();
+  }, [checkServer]);
 
   const handleSubmit = async () => {
     setError(null);
@@ -69,9 +222,11 @@ export function AuthView({ theme, onAuthenticated }: AuthViewProps) {
               studyLevel,
             });
       await setStoredToken(res.token);
+      setServerState('online');
       onAuthenticated(res.user);
     } catch (err) {
       setError((err as Error).message);
+      void checkServer();
     } finally {
       setLoading(false);
     }
@@ -148,6 +303,84 @@ export function AuthView({ theme, onAuthenticated }: AuthViewProps) {
                 Connectez-vous pour retrouver vos cours, fiches et quiz adaptés.
               </Text>
             )}
+
+            {/* Server Connection Status Banner */}
+            <View
+              style={[
+                styles.serverStatusBar,
+                {
+                  backgroundColor:
+                    serverState === 'offline'
+                      ? theme.amberBg
+                      : serverState === 'online'
+                        ? theme.emeraldBg
+                        : theme.card,
+                  borderColor:
+                    serverState === 'offline'
+                      ? theme.amberBorder
+                      : serverState === 'online'
+                        ? theme.emerald
+                        : theme.border,
+                },
+              ]}
+            >
+              <View style={styles.serverStatusLeft}>
+                {serverState === 'checking' ? (
+                  <ActivityIndicator size="small" color={theme.textMuted} />
+                ) : serverState === 'online' ? (
+                  <Wifi size={14} color={theme.emeraldText} />
+                ) : (
+                  <WifiOff size={14} color={theme.amberText} />
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.serverStatusLabel,
+                      {
+                        color:
+                          serverState === 'offline'
+                            ? theme.amberText
+                            : serverState === 'online'
+                              ? theme.emeraldText
+                              : theme.textMuted,
+                      },
+                    ]}
+                  >
+                    {serverState === 'checking'
+                      ? 'Vérification du serveur…'
+                      : serverState === 'online'
+                        ? 'Serveur Memorix connecté'
+                        : 'Serveur hors ligne'}
+                  </Text>
+                  {serverState === 'offline' && (
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.serverUrlSmall,
+                        { color: theme.textMuted },
+                      ]}
+                    >
+                      {getApiBaseUrl()}
+                    </Text>
+                  )}
+                </View>
+              </View>
+              {serverState !== 'checking' && (
+                <Pressable
+                  onPress={() => void checkServer()}
+                  style={[
+                    styles.serverRetryBtn,
+                    { borderColor: theme.border, backgroundColor: theme.surface },
+                  ]}
+                >
+                  <RefreshCw size={12} color={theme.text} />
+                  <Text style={[styles.serverRetryText, { color: theme.text }]}>
+                    Tester
+                  </Text>
+                </Pressable>
+              )}
+            </View>
 
             {error && (
               <View
@@ -389,17 +622,137 @@ const styles = StyleSheet.create({
     marginBottom: 32,
   },
   splashBarTrack: {
-    width: 160,
+    width: 180,
     height: 6,
     borderRadius: 999,
     backgroundColor: 'rgba(255, 255, 255, 0.15)',
     overflow: 'hidden',
   },
   splashBarFill: {
-    width: '55%',
+    width: 84,
     height: '100%',
     borderRadius: 999,
     backgroundColor: '#A78BFA',
+  },
+  splashStatusText: {
+    marginTop: 14,
+    fontSize: 13,
+    color: 'rgba(221, 214, 254, 0.9)',
+    textAlign: 'center',
+  },
+  splashSlowBox: {
+    marginTop: 12,
+    alignItems: 'center',
+    gap: 10,
+  },
+  splashUrlText: {
+    fontSize: 11,
+    color: 'rgba(196, 181, 253, 0.72)',
+    textAlign: 'center',
+  },
+  splashActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  splashErrorCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: 'rgba(15, 23, 42, 0.85)',
+    borderWidth: 1,
+    borderColor: 'rgba(251, 191, 36, 0.35)',
+    borderRadius: 20,
+    padding: 18,
+    gap: 10,
+  },
+  splashErrorHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  splashErrorTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: '#FDE68A',
+  },
+  splashErrorBody: {
+    fontSize: 12,
+    lineHeight: 18,
+    color: 'rgba(241, 245, 249, 0.88)',
+  },
+  splashErrorButtons: {
+    marginTop: 6,
+    gap: 8,
+  },
+  splashPrimaryBtn: {
+    minHeight: 44,
+    borderRadius: 14,
+    backgroundColor: '#6D28D9',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  splashPrimaryBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  splashSecondaryBtn: {
+    minHeight: 40,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(253, 230, 138, 0.38)',
+    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  splashSecondaryBtnText: {
+    color: '#FDE68A',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  serverStatusBar: {
+    borderRadius: 14,
+    borderWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    marginBottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  serverStatusLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  serverStatusLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  serverUrlSmall: {
+    fontSize: 10,
+    marginTop: 1,
+  },
+  serverRetryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  serverRetryText: {
+    fontSize: 11,
+    fontWeight: '600',
   },
   authSafe: {
     flex: 1,

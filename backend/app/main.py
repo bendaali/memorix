@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import os
 import time
 from contextlib import asynccontextmanager
@@ -100,9 +101,10 @@ allowed_origins = [o.strip() for o in raw_origins.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$",
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["*"],
 )
 
 
@@ -176,6 +178,21 @@ class QuizSubmitBody(BaseModel):
 
 class FlashcardReviewBody(BaseModel):
     confidence: str
+
+
+class UploadDocumentJsonBody(BaseModel):
+    courseId: str
+    docType: str = "PDF_NATIF"
+    filename: str | None = None
+    textNote: str | None = None
+    fileBase64: str | None = None
+    mimeType: str | None = None
+
+
+class TranscribeAudioJsonBody(BaseModel):
+    audioBase64: str
+    mimeType: str | None = "audio/m4a"
+    filename: str | None = "note_vocale.m4a"
 
 
 # ---------------- BACKGROUND INGESTION ----------------
@@ -695,43 +712,21 @@ def summarize_course(
 
 
 # ---------------- MULTIMODAL DOCUMENT INGESTION ----------------
-@app.post("/api/documents/upload", status_code=202)
-async def upload_document(
+def _enqueue_document_ingestion(
+    *,
     background_tasks: BackgroundTasks,
-    courseId: str = Form(...),
-    docType: str = Form("PDF_NATIF"),
-    textNote: str | None = Form(None),
-    filename: str | None = Form(None),
-    file: UploadFile | None = File(None),
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    course = db.get(Course, courseId)
-    if not course or course.user_id != user.id:
-        raise HTTPException(status_code=404, detail="Cours de destination introuvable.")
-
-    resolved_type = (
-        docType if docType in ("IMAGE_OCR", "AUDIO_STT") else "PDF_NATIF"
-    )
-
-    raw_bytes = b""
-    mime_type = "text/plain"
-    resolved_name = os.path.basename((filename or "").strip()) or "document_cours.pdf"
-
-    if file is not None:
-        raw_bytes = await file.read()
-        if len(raw_bytes) > MAX_UPLOAD_BYTES:
-            raise HTTPException(status_code=413, detail="Fichier trop volumineux (max 20 Mo).")
-        mime_type = file.content_type or "application/octet-stream"
-        if file.filename:
-            resolved_name = os.path.basename(file.filename)
-    elif textNote and textNote.strip():
-        raw_bytes = textNote.strip().encode("utf-8")
-        mime_type = "text/plain"
-        if not filename:
-            resolved_name = f"note_{int(time.time() * 1000)}.txt"
-    else:
-        raise HTTPException(status_code=400, detail="Fichier ou note texte requis.")
+    db: Session,
+    user: User,
+    course: Course,
+    resolved_type: str,
+    resolved_name: str,
+    raw_bytes: bytes,
+    mime_type: str,
+) -> dict[str, Any]:
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413, detail="Fichier trop volumineux (max 20 Mo)."
+        )
 
     doc_id = f"doc-{int(time.time() * 1000)}"
     doc = Document(
@@ -772,6 +767,115 @@ async def upload_document(
     )
 
     return {"taskId": f"task-{doc_id}", "document": serialize_document(doc)}
+
+
+def _decode_base64_payload(raw_b64: str) -> bytes:
+    cleaned = raw_b64.strip()
+    if "," in cleaned and cleaned.lower().startswith("data:"):
+        cleaned = cleaned.split(",", 1)[1]
+    try:
+        return base64.b64decode(cleaned, validate=False)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=400, detail="Contenu de fichier encodé invalide."
+        ) from exc
+
+
+@app.post("/api/documents/upload", status_code=202)
+async def upload_document(
+    background_tasks: BackgroundTasks,
+    courseId: str = Form(...),
+    docType: str = Form("PDF_NATIF"),
+    textNote: str | None = Form(None),
+    filename: str | None = Form(None),
+    file: UploadFile | None = File(None),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    course = db.get(Course, courseId)
+    if not course or course.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Cours de destination introuvable.")
+
+    resolved_type = (
+        docType if docType in ("IMAGE_OCR", "AUDIO_STT") else "PDF_NATIF"
+    )
+
+    raw_bytes = b""
+    mime_type = "text/plain"
+    resolved_name = os.path.basename((filename or "").strip()) or "document_cours.pdf"
+
+    if file is not None:
+        raw_bytes = await file.read()
+        mime_type = file.content_type or "application/octet-stream"
+        if file.filename:
+            resolved_name = os.path.basename(file.filename)
+    elif textNote and textNote.strip():
+        raw_bytes = textNote.strip().encode("utf-8")
+        mime_type = "text/plain"
+        if not filename:
+            resolved_name = f"note_{int(time.time() * 1000)}.txt"
+    else:
+        raise HTTPException(status_code=400, detail="Fichier ou note texte requis.")
+
+    return _enqueue_document_ingestion(
+        background_tasks=background_tasks,
+        db=db,
+        user=user,
+        course=course,
+        resolved_type=resolved_type,
+        resolved_name=resolved_name,
+        raw_bytes=raw_bytes,
+        mime_type=mime_type,
+    )
+
+
+@app.post("/api/documents/upload-json", status_code=202)
+def upload_document_json(
+    body: UploadDocumentJsonBody,
+    background_tasks: BackgroundTasks,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    course = db.get(Course, body.courseId)
+    if not course or course.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Cours de destination introuvable.")
+
+    resolved_type = (
+        body.docType if body.docType in ("IMAGE_OCR", "AUDIO_STT") else "PDF_NATIF"
+    )
+    resolved_name = (
+        os.path.basename((body.filename or "").strip()) or "document_cours.pdf"
+    )
+
+    if body.fileBase64 and body.fileBase64.strip():
+        raw_bytes = _decode_base64_payload(body.fileBase64)
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Le fichier envoyé est vide.")
+        mime_type = (body.mimeType or "").strip() or (
+            "image/jpeg"
+            if resolved_type == "IMAGE_OCR"
+            else "audio/m4a"
+            if resolved_type == "AUDIO_STT"
+            else "application/pdf"
+        )
+    elif body.textNote and body.textNote.strip():
+        raw_bytes = body.textNote.strip().encode("utf-8")
+        mime_type = "text/plain"
+        if not body.filename or not body.filename.strip():
+            resolved_name = f"note_{int(time.time() * 1000)}.txt"
+    else:
+        raise HTTPException(status_code=400, detail="Fichier ou note texte requis.")
+
+    return _enqueue_document_ingestion(
+        background_tasks=background_tasks,
+        db=db,
+        user=user,
+        course=course,
+        resolved_type=resolved_type,
+        resolved_name=resolved_name,
+        raw_bytes=raw_bytes,
+        mime_type=mime_type,
+    )
 
 
 @app.get("/api/documents/{doc_id}/status")
@@ -835,6 +939,28 @@ async def audio_transcribe(
         raise HTTPException(status_code=413, detail="Fichier audio trop volumineux.")
     try:
         text = transcribe_audio_note(raw_bytes, audio.content_type or "audio/m4a")
+        return {"text": text}
+    except GeminiConfigError:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=str(exc) or "Erreur de transcription audio.",
+        )
+
+
+@app.post("/api/audio/transcribe-json")
+def audio_transcribe_json(
+    body: TranscribeAudioJsonBody,
+    _user: User = Depends(get_current_user),
+):
+    raw_bytes = _decode_base64_payload(body.audioBase64)
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Fichier audio requis.")
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Fichier audio trop volumineux.")
+    try:
+        text = transcribe_audio_note(raw_bytes, body.mimeType or "audio/m4a")
         return {"text": text}
     except GeminiConfigError:
         raise
@@ -1106,6 +1232,124 @@ def semantic_search(
 
 
 # ---------------- QUIZ GENERATION & SUBMISSION ----------------
+def _build_cached_quiz_fallback(
+    *,
+    db: Session,
+    user: User,
+    course: Course,
+    subj: Subject | None,
+    q_count: int,
+) -> Quiz | None:
+    # 1. Prefer the most recent cached quiz for the exact same course
+    cached = db.scalar(
+        select(Quiz)
+        .where(Quiz.user_id == user.id, Quiz.course_id == course.id)
+        .order_by(Quiz.taken_at.desc())
+        .limit(1)
+    )
+    # 2. Otherwise fall back to the user's most recent cached quiz from any course
+    if not cached or not (cached.questions_json or []):
+        cached = db.scalar(
+            select(Quiz)
+            .where(Quiz.user_id == user.id)
+            .order_by(Quiz.taken_at.desc())
+            .limit(1)
+        )
+
+    ts = int(time.time() * 1000)
+
+    if cached and (cached.questions_json or []):
+        cloned_questions = [
+            {
+                **q,
+                "id": f"q-{ts}-{idx}",
+            }
+            for idx, q in enumerate((cached.questions_json or [])[:q_count])
+        ]
+        replay = Quiz(
+            id=f"quiz-{ts}",
+            user_id=user.id,
+            course_id=cached.course_id,
+            course_title=cached.course_title,
+            subject_id=cached.subject_id,
+            subject_name=cached.subject_name,
+            questions_json=cloned_questions,
+            score_obtained=None,
+            weak_notions_json=[],
+            corrections_json=[],
+            recommendations_json=[],
+        )
+        db.add(replay)
+        db.commit()
+        return replay
+
+    # 3. Last resort if DB has no previous quiz yet: build QCM from stored flashcards
+    user_course_ids = [
+        c.id
+        for c in db.scalars(select(Course).where(Course.user_id == user.id)).all()
+    ]
+    course_cards = db.scalars(
+        select(Flashcard).where(Flashcard.course_id == course.id)
+    ).all()
+    all_cards = (
+        db.scalars(
+            select(Flashcard).where(Flashcard.course_id.in_(user_course_ids))
+        ).all()
+        if user_course_ids
+        else []
+    )
+    source_cards = course_cards if len(course_cards) >= 2 else all_cards
+    if not source_cards:
+        return None
+
+    pool_answers = [c.answer.strip() for c in all_cards if c.answer and c.answer.strip()]
+    fallback_distractors = [
+        "Aucune de ces propositions ne correspond au cours.",
+        "Une propriété réservée uniquement à la couche physique.",
+        "Un mécanisme statique indépendant des paramètres du cours.",
+    ]
+
+    questions: list[dict[str, Any]] = []
+    for idx, card in enumerate(source_cards[:q_count]):
+        correct_ans = card.answer.strip()
+        distractors = [a for a in pool_answers if a != correct_ans]
+        while len(distractors) < 3:
+            distractors.append(fallback_distractors[len(distractors) % len(fallback_distractors)])
+        options = [correct_ans, distractors[0], distractors[1], distractors[2]]
+        # Rotate correct option position deterministically so it isn't always index 0
+        shift = idx % 4
+        rotated = options[-shift:] + options[:-shift] if shift else options
+        correct_idx = rotated.index(correct_ans)
+        questions.append(
+            {
+                "id": f"q-{ts}-{idx}",
+                "prompt": card.question,
+                "options": rotated,
+                "correctIndex": correct_idx,
+                "explanation": f"D'après votre cours : {correct_ans}",
+                "sourceLabel": card.source_label or course.chapter_label,
+                "notionTag": course.title,
+            }
+        )
+
+    fallback_quiz = Quiz(
+        id=f"quiz-{ts}",
+        user_id=user.id,
+        course_id=course.id,
+        course_title=course.title,
+        subject_id=course.subject_id,
+        subject_name=subj.name if subj else "Cours",
+        questions_json=questions,
+        score_obtained=None,
+        weak_notions_json=[],
+        corrections_json=[],
+        recommendations_json=[],
+    )
+    db.add(fallback_quiz)
+    db.commit()
+    return fallback_quiz
+
+
 @app.post("/api/quiz/generate", status_code=201)
 def quiz_generate(
     body: QuizGenerateBody,
@@ -1160,12 +1404,20 @@ def quiz_generate(
         db.add(quiz)
         db.commit()
         return {"quiz": serialize_quiz(quiz)}
-    except GeminiConfigError:
-        raise
     except Exception as exc:
+        print(f"[Quiz] LLM unavailable ({exc}); serving cached quiz fallback.")
+        fallback = _build_cached_quiz_fallback(
+            db=db,
+            user=user,
+            course=course,
+            subj=subj,
+            q_count=q_count,
+        )
+        if fallback:
+            return {"quiz": serialize_quiz(fallback)}
         raise HTTPException(
-            status_code=502,
-            detail=str(exc) or "Erreur lors de la génération du quiz.",
+            status_code=503,
+            detail="Aucun quiz en cache disponible pour ce cours pour le moment.",
         )
 
 

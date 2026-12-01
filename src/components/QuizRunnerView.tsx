@@ -98,6 +98,33 @@ export function QuizRunnerView({
     }
   };
 
+  const buildLocalCompletion = (): QuizSession => {
+    let correct = 0;
+    const weak = new Set<string>();
+    const corrections = quiz.questions.map((q) => {
+      const sel = answers[q.id] ?? -1;
+      const ok = sel === q.correctIndex;
+      if (ok) correct += 1;
+      else if (q.notionTag) weak.add(q.notionTag);
+      return {
+        questionId: q.id,
+        prompt: q.prompt,
+        selectedIndex: sel,
+        correctIndex: q.correctIndex,
+        isCorrect: ok,
+        explanation: q.explanation,
+        sourceLabel: q.sourceLabel,
+        notionTag: q.notionTag,
+      };
+    });
+    return {
+      ...quiz,
+      scoreObtained: correct,
+      weakNotions: Array.from(weak),
+      corrections,
+    };
+  };
+
   const handleContinue = async () => {
     if (currentIndex + 1 < total) {
       playWhoosh();
@@ -112,33 +139,14 @@ export function QuizRunnerView({
     try {
       let finished: QuizSession;
       if (offline) {
-        let correct = 0;
-        const weak = new Set<string>();
-        const corrections = quiz.questions.map((q) => {
-          const sel = answers[q.id] ?? -1;
-          const ok = sel === q.correctIndex;
-          if (ok) correct += 1;
-          else if (q.notionTag) weak.add(q.notionTag);
-          return {
-            questionId: q.id,
-            prompt: q.prompt,
-            selectedIndex: sel,
-            correctIndex: q.correctIndex,
-            isCorrect: ok,
-            explanation: q.explanation,
-            sourceLabel: q.sourceLabel,
-            notionTag: q.notionTag,
-          };
-        });
-        finished = {
-          ...quiz,
-          scoreObtained: correct,
-          weakNotions: Array.from(weak),
-          corrections,
-        };
+        finished = buildLocalCompletion();
       } else {
-        const res = await api.submitQuiz(quiz.id, answers);
-        finished = res.quiz;
+        try {
+          const res = await api.submitQuiz(quiz.id, answers);
+          finished = res.quiz;
+        } catch {
+          finished = buildLocalCompletion();
+        }
       }
 
       const finalScore = finished.scoreObtained ?? 0;

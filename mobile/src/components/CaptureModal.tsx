@@ -91,8 +91,18 @@ export function CaptureModal({
   const [recordedUri, setRecordedUri] = useState<string | null>(null);
 
   useEffect(() => {
-    if (defaultCourseId) setSelectedCourseId(defaultCourseId);
-  }, [defaultCourseId]);
+    if (!visible) return;
+    setError(null);
+    if (defaultCourseId) {
+      setSelectedCourseId(defaultCourseId);
+      setCreatingCourse(false);
+    } else if (!selectedCourseId && allCourses[0]?.id) {
+      setSelectedCourseId(allCourses[0].id);
+      setCreatingCourse(false);
+    } else if (allCourses.length === 0) {
+      setCreatingCourse(true);
+    }
+  }, [visible, defaultCourseId, allCourses.length]);
 
   useEffect(() => {
     if (recordingState !== 'recording') return;
@@ -210,7 +220,8 @@ export function CaptureModal({
       }
       const res = await ImagePicker.launchCameraAsync({
         mediaTypes: ['images'],
-        quality: 0.88,
+        quality: 0.85,
+        base64: true,
       });
       if (res.canceled || !res.assets?.[0]) return;
       const asset = res.assets[0];
@@ -222,6 +233,7 @@ export function CaptureModal({
           uri: asset.uri,
           name,
           type: asset.mimeType || 'image/jpeg',
+          base64: asset.base64 || undefined,
         },
       });
     } catch (err) {
@@ -239,7 +251,8 @@ export function CaptureModal({
       }
       const res = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        quality: 0.88,
+        quality: 0.85,
+        base64: true,
       });
       if (res.canceled || !res.assets?.[0]) return;
       const asset = res.assets[0];
@@ -251,6 +264,7 @@ export function CaptureModal({
           uri: asset.uri,
           name,
           type: asset.mimeType || 'image/jpeg',
+          base64: asset.base64 || undefined,
         },
       });
     } catch (err) {
@@ -594,6 +608,26 @@ export function CaptureModal({
                 >
                   <Text style={[styles.metaSmall, { color: theme.redText }]}>
                     {error}
+                  </Text>
+                </View>
+              )}
+
+              {submitting && !activeDoc && (
+                <View
+                  style={[
+                    styles.activeCard,
+                    {
+                      backgroundColor: theme.card,
+                      borderColor: theme.brandViolet,
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      gap: 10,
+                    },
+                  ]}
+                >
+                  <ActivityIndicator size="small" color={theme.brandLilac} />
+                  <Text style={[styles.boldSmall, { color: theme.text }]}>
+                    Envoi du document vers Memorix…
                   </Text>
                 </View>
               )}
