@@ -10,35 +10,19 @@
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
-        "NSCameraUsageDescription": "Memorix utilise la caméra pour numériser vos notes et tableaux en texte indexable.",
-        "NSMicrophoneUsageDescription": "Memorix utilise le micro pour enregistrer et transcrire vos notes vocales de cours."
+        "NSCameraUsageDescription": "Memorix utilise la caméra pour numériser vos cours.",
+        "NSMicrophoneUsageDescription": "Memorix utilise le micro pour enregistrer vos notes vocales."
       }
     },
     "android": {
       "permissions": [
         "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO"
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
       ]
     },
     "plugins": [
-      "expo-secure-store",
-      [
-        "expo-image-picker",
-        {
-          "cameraPermission": "Autoriser Memorix à photographier vos cours pour l'OCR."
-        }
-      ],
-      [
-        "expo-audio",
-        {
-          "microphonePermission": "Autoriser Memorix à enregistrer vos notes vocales.",
-          "recordAudioAndroid": true
-        }
-      ],
-      "expo-document-picker"
-    ],
-    "extra": {
-      "defaultApiUrl": "https://ais-dev-divegntujcozbjg43j325r-760098631641.europe-west1.run.app"
-    }
+      "expo-secure-store"
+    ]
   }
 }
