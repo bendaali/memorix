@@ -33,9 +33,15 @@ services:
       DATABASE_URL: postgresql+psycopg://memorix:${POSTGRES_PASSWORD:-memorix_local_password}@postgres:5432/memorix
       QDRANT_URL: http://qdrant:6333
       QDRANT_COLLECTION: ${QDRANT_COLLECTION:-memorix_chunks}
-      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_API_KEY_2: ${GEMINI_API_KEY_2:-}
+      GEMINI_API_KEY_3: ${GEMINI_API_KEY_3:-}
+      GEMINI_API_KEYS: ${GEMINI_API_KEYS:-}
+      AI_CONFIG_PATH: ${AI_CONFIG_PATH:-/app/ai_config.json}
       JWT_SECRET: ${JWT_SECRET:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:8081,http://localhost:19006}
+    volumes:
+      - ./backend/ai_config.json:/app/ai_config.json:ro
     ports:
       - "8000:8000"
     depends_on:

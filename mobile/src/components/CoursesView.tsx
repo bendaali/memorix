@@ -6,13 +6,16 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Eye,
   FileText,
+  History,
   Layers,
   Plus,
   RefreshCw,
   RotateCw,
   Search,
   Sparkles,
+  Trash2,
 } from 'lucide-react-native';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -37,12 +40,16 @@ import {
 import type { AppTheme } from '../theme';
 import type {
   Course,
+  DocumentRecord,
   FlashcardConfidence,
   FlashcardItem,
   MasteryNode,
+  QuizSession,
   Subject,
 } from '../types/memorix';
 import { SubjectIcon } from './DashboardView';
+import { DocumentReaderModal } from './DocumentReaderModal';
+import { QuizReviewModal, formatQuizDate } from './QuizReviewModal';
 
 interface CoursesViewProps {
   subjects: Subject[];
@@ -59,6 +66,7 @@ interface CoursesViewProps {
     weakNotions?: string[],
     count?: number
   ) => void;
+  onReplayQuiz?: (quiz: QuizSession) => void;
   onAskAssistant: (courseId: string, prefill?: string) => void;
   onSubjectsRefresh: () => void;
 }
@@ -74,6 +82,7 @@ export function CoursesView({
   onSelectCourse,
   onOpenCapture,
   onStartQuiz,
+  onReplayQuiz,
   onAskAssistant,
   onSubjectsRefresh,
 }: CoursesViewProps) {
@@ -113,6 +122,20 @@ export function CoursesView({
   const [activeNotion, setActiveNotion] = useState<MasteryNode | null>(null);
   const [coursePickerOpen, setCoursePickerOpen] = useState(false);
 
+  // Document reader, past quizzes & delete confirmation state
+  const [readingDoc, setReadingDoc] = useState<DocumentRecord | null>(null);
+  const [courseQuizzes, setCourseQuizzes] = useState<QuizSession[]>([]);
+  const [loadingQuizzes, setLoadingQuizzes] = useState(false);
+  const [reviewingQuiz, setReviewingQuiz] = useState<QuizSession | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<
+    | { kind: 'document'; id: string; label: string }
+    | { kind: 'course'; id: string; label: string }
+    | { kind: 'subject'; id: string; label: string }
+    | null
+  >(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
   const flipCardTo = (nextFlipped: boolean) => {
     playWhoosh();
     setCardFlipped(nextFlipped);
@@ -125,11 +148,17 @@ export function CoursesView({
   };
 
   useEffect(() => {
-    if (!activeCourse) return;
+    if (!activeCourse) {
+      setFlashcards([]);
+      setCourseQuizzes([]);
+      return;
+    }
     if (offline) {
       void loadOfflineCache().then((cache) => {
         const cached = cache.flashcards || [];
         setFlashcards(cached.filter((f) => f.courseId === activeCourse.id));
+        const cachedQ = cache.cachedQuizzes || [];
+        setCourseQuizzes(cachedQ.filter((q) => q.courseId === activeCourse.id));
       });
       return;
     }
@@ -137,7 +166,53 @@ export function CoursesView({
       .flashcards(activeCourse.id)
       .then((r) => setFlashcards(r.flashcards))
       .catch(() => {});
+
+    setLoadingQuizzes(true);
+    void api
+      .quizzes(activeCourse.id)
+      .then((r) => setCourseQuizzes(r.quizzes))
+      .catch(() => {
+        void loadOfflineCache().then((cache) => {
+          const cachedQ = cache.cachedQuizzes || [];
+          setCourseQuizzes(
+            cachedQ.filter((q) => q.courseId === activeCourse.id)
+          );
+        });
+      })
+      .finally(() => setLoadingQuizzes(false));
   }, [activeCourse?.id, offline]);
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      if (deleteTarget.kind === 'document') {
+        await api.deleteDocument(deleteTarget.id);
+        if (readingDoc?.id === deleteTarget.id) {
+          setReadingDoc(null);
+        }
+      } else if (deleteTarget.kind === 'course') {
+        await api.deleteCourse(deleteTarget.id);
+      } else if (deleteTarget.kind === 'subject') {
+        await api.deleteSubject(deleteTarget.id);
+      }
+      setDeleteTarget(null);
+      onSubjectsRefresh();
+    } catch (err) {
+      setDeleteError(
+        (err as Error).message || 'Impossible de supprimer cet élément.'
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleDeleteQuiz = async (quizId: string) => {
+    await api.deleteQuiz(quizId);
+    setCourseQuizzes((prev) => prev.filter((q) => q.id !== quizId));
+    onSubjectsRefresh();
+  };
 
   useEffect(() => {
     const q = searchQuery.trim();
@@ -719,18 +794,65 @@ export function CoursesView({
             <Plus size={16} color="#FFFFFF" />
             <Text style={styles.smallPrimaryBtnText}>Importer un document</Text>
           </Pressable>
+          {activeSubject && !offline && (
+            <Pressable
+              onPress={() => {
+                playTap();
+                setDeleteError(null);
+                setDeleteTarget({
+                  kind: 'subject',
+                  id: activeSubject.id,
+                  label: activeSubject.name,
+                });
+              }}
+              style={[
+                styles.regenBtn,
+                {
+                  backgroundColor: theme.redBg,
+                  borderColor: theme.redBorder,
+                },
+              ]}
+            >
+              <Trash2 size={14} color={theme.redText} />
+              <Text style={[styles.boldSmall, { color: theme.redText }]}>
+                Supprimer « {activeSubject.name} »
+              </Text>
+            </Pressable>
+          )}
         </View>
       ) : (
         <View style={{ gap: 18 }}>
           {/* Course Header & Course Switcher */}
           <View style={{ gap: 10 }}>
-            <View>
-              <Text style={[styles.metaSmall, { color: theme.textMuted }]}>
-                {activeSubject?.name} · {activeCourse.chapterLabel}
-              </Text>
-              <Text style={[styles.titleLg, { color: theme.text }]}>
-                {activeCourse.title}
-              </Text>
+            <View style={styles.rowBetween}>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.metaSmall, { color: theme.textMuted }]}>
+                  {activeSubject?.name} · {activeCourse.chapterLabel}
+                </Text>
+                <Text style={[styles.titleLg, { color: theme.text }]}>
+                  {activeCourse.title}
+                </Text>
+              </View>
+              {!offline && (
+                <Pressable
+                  onPress={() => {
+                    playTap();
+                    setDeleteError(null);
+                    setDeleteTarget({
+                      kind: 'course',
+                      id: activeCourse.id,
+                      label: activeCourse.title,
+                    });
+                  }}
+                  accessibilityLabel="Supprimer ce cours"
+                  style={[
+                    styles.trashIconBtn,
+                    { backgroundColor: theme.redBg, borderColor: theme.redBorder },
+                  ]}
+                >
+                  <Trash2 size={16} color={theme.redText} />
+                </Pressable>
+              )}
             </View>
 
             {activeSubject && activeSubject.courses.length > 1 && (
@@ -817,95 +939,165 @@ export function CoursesView({
                 </Pressable>
               </View>
 
-              {activeCourse.documents.map((doc) => (
+              {activeCourse.documents.length === 0 ? (
                 <View
-                  key={doc.id}
                   style={[
-                    styles.docRow,
-                    { backgroundColor: theme.card, borderColor: theme.border },
+                    styles.card,
+                    {
+                      backgroundColor: theme.card,
+                      borderColor: theme.border,
+                      alignItems: 'center',
+                      paddingVertical: 24,
+                      gap: 8,
+                    },
                   ]}
                 >
-                  <View style={[styles.rowCenterGap, { flex: 1 }]}>
-                    <View
-                      style={[
-                        styles.docIconBox,
-                        { backgroundColor: theme.brandTintBg },
-                      ]}
-                    >
-                      <FileText size={18} color={theme.brandAccentText} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text
-                        numberOfLines={1}
-                        style={[styles.boldMid, { color: theme.text }]}
-                      >
-                        {doc.filename}
-                      </Text>
-                      <Text
-                        style={[styles.metaSmall, { color: theme.textMuted }]}
-                      >
-                        {doc.pageCount} page(s) · {doc.chunkCount} passages
-                      </Text>
-                    </View>
-                  </View>
-
-                  {doc.indexingStatus === 'INDEXE' && (
-                    <View
-                      style={[
-                        styles.statusBadge,
-                        { backgroundColor: theme.emeraldBg },
-                      ]}
-                    >
-                      <CheckCircle2 size={13} color={theme.emeraldText} />
-                      <Text
-                        style={[
-                          styles.statusBadgeText,
-                          { color: theme.emeraldText },
-                        ]}
-                      >
-                        Indexé
-                      </Text>
-                    </View>
-                  )}
-                  {(doc.indexingStatus === 'EN_COURS' ||
-                    doc.indexingStatus === 'EN_ATTENTE') && (
-                    <View
-                      style={[
-                        styles.statusBadge,
-                        { backgroundColor: theme.amberBg },
-                      ]}
-                    >
-                      <Clock size={13} color={theme.amberText} />
-                      <Text
-                        style={[
-                          styles.statusBadgeText,
-                          { color: theme.amberText },
-                        ]}
-                      >
-                        En cours
-                      </Text>
-                    </View>
-                  )}
-                  {doc.indexingStatus === 'ERREUR' && (
-                    <View
-                      style={[
-                        styles.statusBadge,
-                        { backgroundColor: theme.redBg },
-                      ]}
-                    >
-                      <AlertTriangle size={13} color={theme.redText} />
-                      <Text
-                        style={[
-                          styles.statusBadgeText,
-                          { color: theme.redText },
-                        ]}
-                      >
-                        Erreur
-                      </Text>
-                    </View>
-                  )}
+                  <FileText size={26} color={theme.textMuted} />
+                  <Text style={[styles.metaSmall, { color: theme.textMuted }]}>
+                    Aucun document importé dans ce cours.
+                  </Text>
                 </View>
-              ))}
+              ) : (
+                activeCourse.documents.map((doc) => (
+                  <Pressable
+                    key={doc.id}
+                    onPress={() => {
+                      playTap();
+                      setReadingDoc(doc);
+                    }}
+                    style={({ pressed }) => [
+                      styles.docRow,
+                      {
+                        backgroundColor: theme.card,
+                        borderColor: theme.border,
+                        opacity: pressed ? 0.85 : 1,
+                      },
+                    ]}
+                  >
+                    <View style={[styles.rowCenterGap, { flex: 1 }]}>
+                      <View
+                        style={[
+                          styles.docIconBox,
+                          { backgroundColor: theme.brandTintBg },
+                        ]}
+                      >
+                        <FileText size={18} color={theme.brandAccentText} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.boldMid, { color: theme.text }]}
+                        >
+                          {doc.filename}
+                        </Text>
+                        <View style={styles.docMetaLine}>
+                          <Text
+                            style={[styles.metaSmall, { color: theme.textMuted }]}
+                          >
+                            {doc.pageCount} page(s) · {doc.chunkCount} passages
+                          </Text>
+                          {doc.indexingStatus === 'INDEXE' && (
+                            <View style={styles.readHintPill}>
+                              <Eye size={11} color={theme.brandAccentText} />
+                              <Text
+                                style={[
+                                  styles.readHintText,
+                                  { color: theme.brandAccentText },
+                                ]}
+                              >
+                                Lire
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                      </View>
+                    </View>
+
+                    <View style={styles.docRightGroup}>
+                      {doc.indexingStatus === 'INDEXE' && (
+                        <View
+                          style={[
+                            styles.statusBadge,
+                            { backgroundColor: theme.emeraldBg },
+                          ]}
+                        >
+                          <CheckCircle2 size={13} color={theme.emeraldText} />
+                          <Text
+                            style={[
+                              styles.statusBadgeText,
+                              { color: theme.emeraldText },
+                            ]}
+                          >
+                            Indexé
+                          </Text>
+                        </View>
+                      )}
+                      {(doc.indexingStatus === 'EN_COURS' ||
+                        doc.indexingStatus === 'EN_ATTENTE') && (
+                        <View
+                          style={[
+                            styles.statusBadge,
+                            { backgroundColor: theme.amberBg },
+                          ]}
+                        >
+                          <Clock size={13} color={theme.amberText} />
+                          <Text
+                            style={[
+                              styles.statusBadgeText,
+                              { color: theme.amberText },
+                            ]}
+                          >
+                            En cours
+                          </Text>
+                        </View>
+                      )}
+                      {doc.indexingStatus === 'ERREUR' && (
+                        <View
+                          style={[
+                            styles.statusBadge,
+                            { backgroundColor: theme.redBg },
+                          ]}
+                        >
+                          <AlertTriangle size={13} color={theme.redText} />
+                          <Text
+                            style={[
+                              styles.statusBadgeText,
+                              { color: theme.redText },
+                            ]}
+                          >
+                            Erreur
+                          </Text>
+                        </View>
+                      )}
+
+                      {!offline && (
+                        <Pressable
+                          onPress={(e) => {
+                            e.stopPropagation();
+                            playTap();
+                            setDeleteError(null);
+                            setDeleteTarget({
+                              kind: 'document',
+                              id: doc.id,
+                              label: doc.filename,
+                            });
+                          }}
+                          accessibilityLabel={`Supprimer ${doc.filename}`}
+                          style={[
+                            styles.docDeleteBtn,
+                            {
+                              backgroundColor: theme.redBg,
+                              borderColor: theme.redBorder,
+                            },
+                          ]}
+                        >
+                          <Trash2 size={14} color={theme.redText} />
+                        </Pressable>
+                      )}
+                    </View>
+                  </Pressable>
+                ))
+              )}
             </View>
           )}
 
@@ -1172,6 +1364,130 @@ export function CoursesView({
                   <ChevronRight size={16} color="#FFFFFF" />
                 </Pressable>
               </View>
+
+              {/* Past Quizzes History for this Course */}
+              <View
+                style={[
+                  styles.card,
+                  {
+                    backgroundColor: theme.card,
+                    borderColor: theme.border,
+                    gap: 12,
+                  },
+                ]}
+              >
+                <View style={styles.rowBetween}>
+                  <View style={styles.rowCenterGap}>
+                    <History size={16} color={theme.brandAccentText} />
+                    <Text style={[styles.sectionTitle, { color: theme.text }]}>
+                      Historique des quiz ({courseQuizzes.length})
+                    </Text>
+                  </View>
+                  {loadingQuizzes && (
+                    <ActivityIndicator
+                      size="small"
+                      color={theme.brandAccentText}
+                    />
+                  )}
+                </View>
+
+                {courseQuizzes.length === 0 ? (
+                  <Text style={[styles.metaSmall, { color: theme.textMuted }]}>
+                    Aucun quiz enregistré pour ce cours. Lancez un quiz pour
+                    consulter vos scores et corrections ici.
+                  </Text>
+                ) : (
+                  <View style={{ gap: 8 }}>
+                    {courseQuizzes.map((q) => {
+                      const hasScore =
+                        q.scoreObtained !== null &&
+                        q.scoreObtained !== undefined;
+                      const pct = hasScore
+                        ? Math.round(
+                            ((q.scoreObtained ?? 0) /
+                              Math.max(1, q.questions.length)) *
+                              100
+                          )
+                        : null;
+                      const badgeBg =
+                        pct === null
+                          ? theme.elevated
+                          : pct >= 80
+                            ? theme.emeraldBg
+                            : pct >= 50
+                              ? theme.amberBg
+                              : theme.redBg;
+                      const badgeColor =
+                        pct === null
+                          ? theme.textMuted
+                          : pct >= 80
+                            ? theme.emeraldText
+                            : pct >= 50
+                              ? theme.amberText
+                              : theme.redText;
+                      return (
+                        <Pressable
+                          key={q.id}
+                          onPress={() => {
+                            playTap();
+                            setReviewingQuiz(q);
+                          }}
+                          style={({ pressed }) => [
+                            styles.historyQuizRow,
+                            {
+                              backgroundColor: theme.surface,
+                              borderColor: theme.border,
+                              opacity: pressed ? 0.85 : 1,
+                            },
+                          ]}
+                        >
+                          <View style={{ flex: 1, gap: 2 }}>
+                            <Text
+                              style={[styles.boldSmall, { color: theme.text }]}
+                            >
+                              {formatQuizDate(q.takenAt) || 'Quiz récent'} ·{' '}
+                              {q.questions.length} Q.
+                            </Text>
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                styles.metaSmall,
+                                { color: theme.textMuted },
+                              ]}
+                            >
+                              {q.weakNotions.length > 0
+                                ? `À revoir : ${q.weakNotions.slice(0, 2).join(', ')}`
+                                : hasScore
+                                  ? 'Appuyez pour voir vos réponses'
+                                  : 'Non soumis — appuyez pour consulter'}
+                            </Text>
+                          </View>
+                          <View style={styles.rowCenterGap}>
+                            <View
+                              style={[
+                                styles.statusBadge,
+                                { backgroundColor: badgeBg },
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.statusBadgeText,
+                                  { color: badgeColor },
+                                ]}
+                              >
+                                {hasScore
+                                  ? `${q.scoreObtained}/${q.questions.length} · ${pct}%`
+                                  : 'En cours'}
+                              </Text>
+                            </View>
+                            <ChevronRight size={15} color={theme.textMuted} />
+                          </View>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+              </View>
             </View>
           )}
         </View>
@@ -1224,6 +1540,107 @@ export function CoursesView({
               </Pressable>
             ))}
           </View>
+        </Pressable>
+      </Modal>
+
+      {/* Document Reader Modal */}
+      <DocumentReaderModal
+        document={readingDoc}
+        theme={theme}
+        offline={offline}
+        onClose={() => setReadingDoc(null)}
+        onDeleteRequest={(doc) => {
+          setReadingDoc(null);
+          setDeleteError(null);
+          setDeleteTarget({
+            kind: 'document',
+            id: doc.id,
+            label: doc.filename,
+          });
+        }}
+      />
+
+      {/* Past Quiz Review Modal */}
+      <QuizReviewModal
+        quiz={reviewingQuiz}
+        theme={theme}
+        offline={offline}
+        onClose={() => setReviewingQuiz(null)}
+        onReplayQuiz={onReplayQuiz}
+        onDeleteQuiz={handleDeleteQuiz}
+      />
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        visible={Boolean(deleteTarget)}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={() => {
+            if (!deleting) setDeleteTarget(null);
+          }}
+        >
+          <Pressable
+            onPress={() => {}}
+            style={[
+              styles.modalSheet,
+              { backgroundColor: theme.surface, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.titleMd, { color: theme.text }]}>
+              {deleteTarget?.kind === 'course'
+                ? 'Supprimer ce cours ?'
+                : deleteTarget?.kind === 'subject'
+                  ? 'Supprimer cette matière ?'
+                  : 'Supprimer ce document ?'}
+            </Text>
+            <Text style={[styles.metaSmall, { color: theme.textMuted }]}>
+              {deleteTarget?.kind === 'course'
+                ? `« ${deleteTarget.label} » ainsi que tous ses documents, fiches et quiz seront définitivement supprimés.`
+                : `« ${deleteTarget?.label} » et ses passages indexés seront définitivement supprimés.`}
+            </Text>
+            {deleteError && (
+              <Text style={[styles.metaSmall, { color: theme.redText }]}>
+                {deleteError}
+              </Text>
+            )}
+            <View style={styles.confirmModalActions}>
+              <Pressable
+                disabled={deleting}
+                onPress={() => setDeleteTarget(null)}
+                style={[
+                  styles.modalCancelBtn,
+                  { backgroundColor: theme.card, borderColor: theme.border },
+                ]}
+              >
+                <Text style={[styles.boldSmall, { color: theme.text }]}>
+                  Annuler
+                </Text>
+              </Pressable>
+              <Pressable
+                disabled={deleting}
+                onPress={() => void handleConfirmDelete()}
+                style={[
+                  styles.modalDeleteBtn,
+                  { opacity: deleting ? 0.65 : 1 },
+                ]}
+              >
+                {deleting ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Trash2 size={14} color="#FFFFFF" />
+                )}
+                <Text style={styles.modalDeleteText}>
+                  {deleting ? 'Suppression…' : 'Supprimer'}
+                </Text>
+              </Pressable>
+            </View>
+          </Pressable>
         </Pressable>
       </Modal>
     </View>
@@ -1608,5 +2025,79 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     paddingHorizontal: 14,
     justifyContent: 'center',
+  },
+  trashIconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  docMetaLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+    flexWrap: 'wrap',
+  },
+  readHintPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  readHintText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  docRightGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  docDeleteBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  historyQuizRow: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  confirmModalActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 10,
+  },
+  modalCancelBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalDeleteBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: '#DC2626',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  modalDeleteText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

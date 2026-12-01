@@ -202,12 +202,24 @@ export function AuthView({
 
   const handleSubmit = async () => {
     setError(null);
+    const cleanEmail = email.trim().toLowerCase();
     if (mode === 'register' && !fullName.trim()) {
       setError('Veuillez saisir votre nom complet.');
       return;
     }
-    if (!email.trim() || !password) {
+    if (!cleanEmail || !password) {
       setError('Veuillez renseigner votre email et mot de passe.');
+      return;
+    }
+    if (
+      mode === 'register' &&
+      (!cleanEmail.includes('@') || !cleanEmail.split('@')[1]?.includes('.'))
+    ) {
+      setError('Veuillez saisir une adresse email valide.');
+      return;
+    }
+    if (mode === 'register' && password.length < 8) {
+      setError('Le mot de passe doit contenir au moins 8 caractères.');
       return;
     }
     setLoading(true);

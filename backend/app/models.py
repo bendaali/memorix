@@ -36,6 +36,18 @@ class User(Base):
         back_populates="user",
         cascade="all, delete-orphan",
     )
+    mastery_evolution: Mapped[list[MasteryEvolution]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    quizzes: Mapped[list[Quiz]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    rag_sessions: Mapped[list[RagSession]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
 
 
 class Subject(Base):
@@ -54,6 +66,10 @@ class Subject(Base):
 
     user: Mapped[User] = relationship(back_populates="subjects")
     courses: Mapped[list[Course]] = relationship(
+        back_populates="subject",
+        cascade="all, delete-orphan",
+    )
+    mastery_nodes: Mapped[list[MasteryNode]] = relationship(
         back_populates="subject",
         cascade="all, delete-orphan",
     )
@@ -80,6 +96,26 @@ class Course(Base):
 
     subject: Mapped[Subject] = relationship(back_populates="courses")
     documents: Mapped[list[Document]] = relationship(
+        back_populates="course",
+        cascade="all, delete-orphan",
+    )
+    chunks: Mapped[list[DocumentChunk]] = relationship(
+        back_populates="course",
+        cascade="all, delete-orphan",
+    )
+    quizzes: Mapped[list[Quiz]] = relationship(
+        back_populates="course",
+        cascade="all, delete-orphan",
+    )
+    flashcards: Mapped[list[Flashcard]] = relationship(
+        back_populates="course",
+        cascade="all, delete-orphan",
+    )
+    recommendations: Mapped[list[Recommendation]] = relationship(
+        back_populates="course",
+        cascade="all, delete-orphan",
+    )
+    mastery_nodes: Mapped[list[MasteryNode]] = relationship(
         back_populates="course",
         cascade="all, delete-orphan",
     )
@@ -114,6 +150,10 @@ class Document(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     course: Mapped[Course] = relationship(back_populates="documents")
+    chunks: Mapped[list[DocumentChunk]] = relationship(
+        back_populates="document",
+        cascade="all, delete-orphan",
+    )
 
 
 class DocumentChunk(Base):
@@ -141,6 +181,9 @@ class DocumentChunk(Base):
     text_content: Mapped[str] = mapped_column(Text, nullable=False)
     has_qdrant_vector: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    document: Mapped[Document] = relationship(back_populates="chunks")
+    course: Mapped[Course] = relationship(back_populates="chunks")
+
 
 class RagSession(Base):
     __tablename__ = "sessions_rag"
@@ -159,6 +202,8 @@ class RagSession(Base):
     out_of_scope: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     citations_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    user: Mapped[User] = relationship(back_populates="rag_sessions")
 
 
 class Quiz(Base):
@@ -185,6 +230,9 @@ class Quiz(Base):
     recommendations_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+    user: Mapped[User] = relationship(back_populates="quizzes")
+    course: Mapped[Course] = relationship(back_populates="quizzes")
+
 
 class MasteryNode(Base):
     __tablename__ = "mastery_nodes"
@@ -209,6 +257,9 @@ class MasteryNode(Base):
     parent_ids_json: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     tier: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
+    subject: Mapped[Subject] = relationship(back_populates="mastery_nodes")
+    course: Mapped[Course] = relationship(back_populates="mastery_nodes")
+
 
 class Flashcard(Base):
     __tablename__ = "flashcards"
@@ -227,6 +278,8 @@ class Flashcard(Base):
     confidence: Mapped[str] = mapped_column(String(24), default="a_revoir", nullable=False)
     last_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    course: Mapped[Course] = relationship(back_populates="flashcards")
+
 
 class Recommendation(Base):
     __tablename__ = "recommendations"
@@ -243,6 +296,8 @@ class Recommendation(Base):
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+    course: Mapped[Course] = relationship(back_populates="recommendations")
+
 
 class MasteryEvolution(Base):
     __tablename__ = "mastery_evolution"
@@ -256,3 +311,5 @@ class MasteryEvolution(Base):
     label: Mapped[str] = mapped_column(String(32), nullable=False)
     score: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     order_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="mastery_evolution")

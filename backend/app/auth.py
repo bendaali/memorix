@@ -20,13 +20,18 @@ _JWT_EXPIRE_DAYS = 7
 _bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def _bcrypt_secret_bytes(password: str) -> bytes:
+    # bcrypt accepts at most 72 bytes; truncating safely prevents ValueError on long passwords
+    return password.encode("utf-8")[:72]
+
+
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=10)).decode("utf-8")
+    return bcrypt.hashpw(_bcrypt_secret_bytes(password), bcrypt.gensalt(rounds=10)).decode("utf-8")
 
 
 def verify_password(password: str, password_hash: str) -> bool:
     try:
-        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("utf-8"))
+        return bcrypt.checkpw(_bcrypt_secret_bytes(password), password_hash.encode("utf-8"))
     except Exception:
         return False
 

@@ -77,6 +77,17 @@ export interface DocumentRecord {
   };
 }
 
+export interface DocumentContentPage {
+  pageNumber: number;
+  text: string;
+}
+
+export interface DocumentContentPayload {
+  document: DocumentRecord;
+  pages: DocumentContentPage[];
+  fullText: string;
+}
+
 export interface CitationRef {
   chunkId: string;
   documentId: string;

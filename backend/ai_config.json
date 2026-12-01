@@ -1,0 +1,32 @@
+{
+  "_comment": "Configuration IA Memorix (rechargée automatiquement sans redémarrer). Ajoutez plusieurs clés API via .env (GEMINI_API_KEY, GEMINI_API_KEY_2, GEMINI_API_KEY_3 ou GEMINI_API_KEYS=cle1,cle2) ou référencez des variables $ENV_VAR ci-dessous.",
+  "apiKeys": [
+    "$GEMINI_API_KEY",
+    "$GEMINI_API_KEY_2",
+    "$GEMINI_API_KEY_3",
+    "$GOOGLE_AI_API_KEY",
+    "$API_KEY"
+  ],
+  "models": {
+    "text": [
+      "gemini-4-hydrogen",
+      "gemini-3.1-flash-lite"
+    ],
+    "vision": [
+      "gemini-4-hydrogen",
+      "gemini-3.1-flash-lite"
+    ],
+    "audio": [
+      "gemini-3.5-transcribe",
+      "gemini-4-hydrogen",
+      "gemini-3.1-flash-lite"
+    ],
+    "embedding": [
+      "gemini-embedding-2"
+    ]
+  },
+  "retry": {
+    "maxAttemptsPerCombo": 1,
+    "backoffSeconds": 0.4
+  }
+}

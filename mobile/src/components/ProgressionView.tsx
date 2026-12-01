@@ -3,12 +3,14 @@ import {
   CheckCircle2,
   ChevronRight,
   Clock,
+  History,
   Network,
   Sparkles,
   TrendingUp,
 } from 'lucide-react-native';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,14 +18,24 @@ import {
   View,
 } from 'react-native';
 import Svg, { Circle, Path, Polyline, Text as SvgText } from 'react-native-svg';
+import { api, loadOfflineCache } from '../lib/api';
+import { playTap } from '../lib/sound';
 import type { AppTheme } from '../theme';
-import type { MasteryNode, ProgressionPayload } from '../types/memorix';
+import type {
+  MasteryNode,
+  ProgressionPayload,
+  QuizSession,
+} from '../types/memorix';
+import { QuizReviewModal, formatQuizDate } from './QuizReviewModal';
 
 interface ProgressionViewProps {
   data: ProgressionPayload;
   theme: AppTheme;
+  offline?: boolean;
   onStartTargetedQuiz: (courseId: string, weakNotions?: string[]) => void;
+  onReplayQuiz?: (quiz: QuizSession) => void;
   onOpenCourse: (courseId: string) => void;
+  onDataRefresh?: () => void;
 }
 
 const GRAPH_W = 340;
@@ -32,14 +44,45 @@ const GRAPH_H = 340;
 export function ProgressionView({
   data,
   theme,
+  offline = false,
   onStartTargetedQuiz,
+  onReplayQuiz,
   onOpenCourse,
+  onDataRefresh,
 }: ProgressionViewProps) {
   const [selectedNode, setSelectedNode] = useState<MasteryNode | null>(
     data.graphNodes.find((n) => n.level === 'faible') ||
       data.graphNodes[0] ||
       null
   );
+  const [pastQuizzes, setPastQuizzes] = useState<QuizSession[]>([]);
+  const [loadingQuizzes, setLoadingQuizzes] = useState(false);
+  const [reviewingQuiz, setReviewingQuiz] = useState<QuizSession | null>(null);
+
+  useEffect(() => {
+    if (offline) {
+      void loadOfflineCache().then((c) => {
+        setPastQuizzes(c.cachedQuizzes || []);
+      });
+      return;
+    }
+    setLoadingQuizzes(true);
+    void api
+      .quizzes()
+      .then((res) => setPastQuizzes(res.quizzes))
+      .catch(() => {
+        void loadOfflineCache().then((c) =>
+          setPastQuizzes(c.cachedQuizzes || [])
+        );
+      })
+      .finally(() => setLoadingQuizzes(false));
+  }, [offline, data.globalMastery]);
+
+  const handleDeleteQuiz = async (quizId: string) => {
+    await api.deleteQuiz(quizId);
+    setPastQuizzes((prev) => prev.filter((q) => q.id !== quizId));
+    onDataRefresh?.();
+  };
 
   // Position graph nodes into clean rows by tier
   const nodePositions = (() => {
@@ -507,6 +550,122 @@ export function ProgressionView({
           </Pressable>
         )}
       </View>
+
+      {/* Past Quizzes & Scores History */}
+      <View
+        style={[
+          styles.card,
+          { backgroundColor: theme.card, borderColor: theme.border, gap: 12 },
+        ]}
+      >
+        <View style={styles.rowBetween}>
+          <View style={styles.rowCenterGap}>
+            <History size={16} color={theme.brandAccentText} />
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>
+              Historique des quiz ({pastQuizzes.length})
+            </Text>
+          </View>
+          {loadingQuizzes && (
+            <ActivityIndicator size="small" color={theme.brandAccentText} />
+          )}
+        </View>
+
+        {pastQuizzes.length === 0 ? (
+          <Text style={[styles.metaSmall, { color: theme.textMuted }]}>
+            Vos anciens quiz, scores et réponses détaillées apparaîtront ici dès
+            votre première tentative.
+          </Text>
+        ) : (
+          <View style={{ gap: 8 }}>
+            {pastQuizzes.map((q) => {
+              const hasScore =
+                q.scoreObtained !== null && q.scoreObtained !== undefined;
+              const pct = hasScore
+                ? Math.round(
+                    ((q.scoreObtained ?? 0) / Math.max(1, q.questions.length)) *
+                      100
+                  )
+                : null;
+              const badgeBg =
+                pct === null
+                  ? theme.elevated
+                  : pct >= 80
+                    ? theme.emeraldBg
+                    : pct >= 50
+                      ? theme.amberBg
+                      : theme.redBg;
+              const badgeColor =
+                pct === null
+                  ? theme.textMuted
+                  : pct >= 80
+                    ? theme.emeraldText
+                    : pct >= 50
+                      ? theme.amberText
+                      : theme.redText;
+              return (
+                <Pressable
+                  key={q.id}
+                  onPress={() => {
+                    playTap();
+                    setReviewingQuiz(q);
+                  }}
+                  style={[
+                    styles.recItem,
+                    {
+                      backgroundColor: theme.surface,
+                      borderColor: theme.border,
+                    },
+                  ]}
+                >
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.boldMid, { color: theme.text }]}
+                    >
+                      {q.courseTitle}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.metaSmall, { color: theme.textMuted }]}
+                    >
+                      {q.subjectName} · {formatQuizDate(q.takenAt)}
+                    </Text>
+                  </View>
+                  <View style={styles.rowCenterGap}>
+                    <View
+                      style={[
+                        styles.quizScoreBadge,
+                        { backgroundColor: badgeBg },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.quizScoreText,
+                          { color: badgeColor },
+                        ]}
+                      >
+                        {hasScore
+                          ? `${q.scoreObtained}/${q.questions.length} · ${pct}%`
+                          : 'En cours'}
+                      </Text>
+                    </View>
+                    <ChevronRight size={15} color={theme.textMuted} />
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
+      </View>
+
+      <QuizReviewModal
+        quiz={reviewingQuiz}
+        theme={theme}
+        offline={offline}
+        onClose={() => setReviewingQuiz(null)}
+        onReplayQuiz={onReplayQuiz}
+        onDeleteQuiz={handleDeleteQuiz}
+      />
     </View>
   );
 }
@@ -662,5 +821,15 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 13,
     fontWeight: '600',
+  },
+  quizScoreBadge: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  quizScoreText: {
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
 });

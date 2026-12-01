@@ -383,6 +383,18 @@ function MemorixShell() {
     }
   };
 
+  const handleReplayQuiz = (quiz: QuizSession) => {
+    setQuizError(null);
+    playWhoosh();
+    setActiveQuiz({
+      ...quiz,
+      scoreObtained: null,
+      corrections: [],
+      weakNotions: [],
+      recommendations: [],
+    });
+  };
+
   const handleOpenCourseById = (courseId: string) => {
     const subj = dashboard?.subjects.find((s) =>
       s.courses.some((c) => c.id === courseId)
@@ -657,6 +669,7 @@ function MemorixShell() {
               onStartQuiz={(cid, weak, count) =>
                 void handleStartQuiz(cid, weak, count)
               }
+              onReplayQuiz={handleReplayQuiz}
               onAskAssistant={(cid, prefill) => {
                 setAssistantCourseId(cid);
                 setAssistantPrefill(prefill || null);
@@ -677,16 +690,20 @@ function MemorixShell() {
             <ProgressionView
               data={progression}
               theme={theme}
+              offline={isOffline}
               onStartTargetedQuiz={(cid, weak) =>
                 void handleStartQuiz(cid, weak, 5)
               }
+              onReplayQuiz={handleReplayQuiz}
               onOpenCourse={handleOpenCourseById}
+              onDataRefresh={() => void refreshData()}
             />
           ) : (
             <ProfileView
               user={user}
               subjects={dashboard.subjects}
               theme={theme}
+              offline={isOffline}
               offlineSimulated={offlineSimulated}
               onToggleOfflineSimulated={() => {
                 playTap();

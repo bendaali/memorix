@@ -5,6 +5,7 @@ import { Platform } from 'react-native';
 import type {
   Course,
   DashboardPayload,
+  DocumentContentPayload,
   DocumentRecord,
   DocumentType,
   FlashcardConfidence,
@@ -149,6 +150,25 @@ export function isConnectionError(err: unknown): boolean {
   return err instanceof ApiNetworkError || err instanceof ApiTimeoutError;
 }
 
+function extractErrorMessage(
+  data: { error?: string; detail?: unknown } | null,
+  status: number
+): string {
+  if (data?.error && typeof data.error === 'string') {
+    return data.error;
+  }
+  if (typeof data?.detail === 'string' && data.detail.trim()) {
+    return data.detail;
+  }
+  if (Array.isArray(data?.detail) && data.detail.length > 0) {
+    const first = data.detail[0] as { msg?: string; loc?: unknown[] };
+    if (first?.msg) {
+      return String(first.msg);
+    }
+  }
+  return `Erreur serveur (${status})`;
+}
+
 function sanitizeFilename(name: string | undefined, fallback: string): string {
   const cleaned = (name || fallback).replace(/[\\/]/g, '_').trim();
   return cleaned || fallback;
@@ -245,10 +265,7 @@ async function uploadMultipartViaXhr<T>(
         resolve(data);
         return;
       }
-      const msg =
-        data?.error ||
-        (typeof data?.detail === 'string' ? data.detail : null) ||
-        `Erreur serveur (${xhr.status})`;
+      const msg = extractErrorMessage(data, xhr.status);
       reject(new ApiHttpError(xhr.status || 500, msg));
     };
 
@@ -331,11 +348,7 @@ async function apiFetch<T>(
   }
 
   if (!res.ok) {
-    const detail =
-      data?.error ||
-      (typeof data?.detail === 'string' ? data.detail : null) ||
-      `Erreur serveur (${res.status})`;
-    throw new ApiHttpError(res.status, detail);
+    throw new ApiHttpError(res.status, extractErrorMessage(data, res.status));
   }
   return data;
 }
@@ -416,6 +429,13 @@ export const api = {
     });
   },
 
+  deleteSubject(subjectId: string) {
+    return apiFetch<{ deleted: boolean; subjectId: string }>(
+      `/api/subjects/${subjectId}`,
+      { method: 'DELETE' }
+    );
+  },
+
   createCourse(payload: {
     subjectId: string;
     title: string;
@@ -425,6 +445,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  deleteCourse(courseId: string) {
+    return apiFetch<{ deleted: boolean; courseId: string }>(
+      `/api/courses/${courseId}`,
+      { method: 'DELETE' }
+    );
   },
 
   summarizeCourse(courseId: string) {
@@ -533,6 +560,20 @@ export const api = {
     );
   },
 
+  documentContent(docId: string) {
+    return apiFetch<DocumentContentPayload>(
+      `/api/documents/${docId}/content`,
+      { method: 'GET' }
+    );
+  },
+
+  deleteDocument(docId: string) {
+    return apiFetch<{ deleted: boolean; documentId: string }>(
+      `/api/documents/${docId}`,
+      { method: 'DELETE' }
+    );
+  },
+
   retryDocument(docId: string) {
     return apiFetch<{ document: DocumentRecord }>(
       `/api/documents/${docId}/retry`,
@@ -599,6 +640,13 @@ export const api = {
     return data;
   },
 
+  deleteRagSession(sessionId: string) {
+    return apiFetch<{ deleted: boolean; sessionId: string }>(
+      `/api/rag/history/${sessionId}`,
+      { method: 'DELETE' }
+    );
+  },
+
   search(
     q: string,
     type: 'all' | 'courses' | 'questions' | 'notions' = 'all'
@@ -641,11 +689,50 @@ export const api = {
     return data;
   },
 
-  submitQuiz(quizId: string, answers: Record<string, number>) {
-    return apiFetch<{ quiz: QuizSession }>(`/api/quiz/${quizId}/submit`, {
-      method: 'POST',
-      body: JSON.stringify({ answers }),
+  async submitQuiz(quizId: string, answers: Record<string, number>) {
+    const data = await apiFetch<{ quiz: QuizSession }>(
+      `/api/quiz/${quizId}/submit`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ answers }),
+      }
+    );
+    const cache = await loadOfflineCache();
+    const existing = cache.cachedQuizzes || [];
+    await saveOfflineCache({
+      cachedQuizzes: [
+        data.quiz,
+        ...existing.filter((q) => q.id !== data.quiz.id),
+      ].slice(0, 15),
     });
+    return data;
+  },
+
+  async quizzes(courseId = '') {
+    const qs = courseId ? `?courseId=${encodeURIComponent(courseId)}` : '';
+    const data = await apiFetch<{ quizzes: QuizSession[] }>(`/api/quizzes${qs}`);
+    if (!courseId) {
+      await saveOfflineCache({ cachedQuizzes: data.quizzes.slice(0, 15) });
+    }
+    return data;
+  },
+
+  quizById(quizId: string) {
+    return apiFetch<{ quiz: QuizSession }>(`/api/quizzes/${quizId}`);
+  },
+
+  async deleteQuiz(quizId: string) {
+    const res = await apiFetch<{ deleted: boolean; quizId: string }>(
+      `/api/quizzes/${quizId}`,
+      { method: 'DELETE' }
+    );
+    const cache = await loadOfflineCache();
+    if (cache.cachedQuizzes) {
+      await saveOfflineCache({
+        cachedQuizzes: cache.cachedQuizzes.filter((q) => q.id !== quizId),
+      });
+    }
+    return res;
   },
 
   async flashcards(courseId = '') {

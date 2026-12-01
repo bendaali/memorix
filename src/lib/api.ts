@@ -160,6 +160,20 @@ export const api = {
     });
   },
 
+  deleteSubject(subjectId: string) {
+    return apiFetch<{ deleted: boolean; subjectId: string }>(
+      `/api/subjects/${subjectId}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  deleteCourse(courseId: string) {
+    return apiFetch<{ deleted: boolean; courseId: string }>(
+      `/api/courses/${courseId}`,
+      { method: 'DELETE' }
+    );
+  },
+
   summarizeCourse(courseId: string) {
     return apiFetch<{ summary: Course['summary'] }>(
       `/api/courses/${courseId}/summarize`,
@@ -191,6 +205,21 @@ export const api = {
   documentStatus(docId: string) {
     return apiFetch<{ document: DocumentRecord }>(
       `/api/documents/${docId}/status`
+    );
+  },
+
+  documentContent(docId: string) {
+    return apiFetch<{
+      document: DocumentRecord;
+      pages: Array<{ pageNumber: number; text: string }>;
+      fullText: string;
+    }>(`/api/documents/${docId}/content`);
+  },
+
+  deleteDocument(docId: string) {
+    return apiFetch<{ deleted: boolean; documentId: string }>(
+      `/api/documents/${docId}`,
+      { method: 'DELETE' }
     );
   },
 
@@ -262,6 +291,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ answers }),
     });
+  },
+
+  quizzes(courseId = '') {
+    const qs = courseId ? `?courseId=${encodeURIComponent(courseId)}` : '';
+    return apiFetch<{ quizzes: QuizSession[] }>(`/api/quizzes${qs}`);
+  },
+
+  deleteQuiz(quizId: string) {
+    return apiFetch<{ deleted: boolean; quizId: string }>(
+      `/api/quizzes/${quizId}`,
+      { method: 'DELETE' }
+    );
   },
 
   async flashcards(courseId = '') {

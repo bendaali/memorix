@@ -8,6 +8,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY ai_config.json ./ai_config.json
 COPY app ./app
 
 EXPOSE 8000

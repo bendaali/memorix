@@ -233,6 +233,14 @@ def recalculate_mastery(db: Session, user_id: str) -> None:
     subjects = db.scalars(select(Subject).where(Subject.user_id == user_id)).all()
     if not subjects:
         user.global_mastery = 0
+        evo = db.scalars(
+            select(MasteryEvolution)
+            .where(MasteryEvolution.user_id == user_id)
+            .order_by(MasteryEvolution.order_index.asc())
+        ).all()
+        if evo:
+            evo[-1].label = "Auj."
+            evo[-1].score = 0
         db.commit()
         return
 
@@ -344,6 +352,7 @@ def _seed_demo_data(db: Session) -> None:
             global_mastery=78,
         )
     )
+    db.flush()
 
     subjects_data = [
         ("subj-reseaux", "Réseaux", "#38BDF8", "network", 92),

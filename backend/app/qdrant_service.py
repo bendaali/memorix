@@ -131,6 +131,29 @@ def delete_document_vectors(document_id: str) -> None:
         print(f"[Qdrant] delete_document_vectors skipped: {exc}")
 
 
+def delete_course_vectors(course_id: str) -> None:
+    try:
+        client = get_qdrant_client()
+        existing = [c.name for c in client.get_collections().collections]
+        if COLLECTION_NAME not in existing:
+            return
+        client.delete(
+            collection_name=COLLECTION_NAME,
+            points_selector=qmodels.FilterSelector(
+                filter=qmodels.Filter(
+                    must=[
+                        qmodels.FieldCondition(
+                            key="course_id",
+                            match=qmodels.MatchValue(value=course_id),
+                        )
+                    ]
+                )
+            ),
+        )
+    except Exception as exc:
+        print(f"[Qdrant] delete_course_vectors skipped: {exc}")
+
+
 def upsert_chunks_to_qdrant(chunks: list[dict[str, Any]]) -> list[str]:
     """Embed and upsert chunks into Qdrant. Returns list of chunk IDs indexed."""
     if not chunks or not is_gemini_configured():

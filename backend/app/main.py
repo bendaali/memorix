@@ -20,10 +20,12 @@ from fastapi import (
     Request,
     UploadFile,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user, hash_password, sign_token, verify_password
@@ -53,6 +55,7 @@ from app.gemini_service import (
     generate_flashcards,
     generate_quiz,
     generate_recommendations,
+    get_ai_config_summary,
     is_gemini_configured,
     transcribe_audio_note,
 )
@@ -71,6 +74,7 @@ from app.models import (
 )
 from app.qdrant_service import (
     chunk_text_by_pages,
+    delete_course_vectors,
     delete_document_vectors,
     rank_chunks_hybrid,
     upsert_chunks_to_qdrant,
@@ -122,6 +126,28 @@ async def gemini_config_exception_handler(_request: Request, exc: GeminiConfigEr
         status_code=exc.status_code,
         content={"error": str(exc)},
     )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(_request: Request, exc: RequestValidationError):
+    errors = exc.errors() or []
+    message = "Données de requête invalides."
+    if errors:
+        first = errors[0]
+        loc = [str(x) for x in first.get("loc", ()) if x != "body"]
+        field = loc[-1] if loc else ""
+        err_type = str(first.get("type", ""))
+        if field == "password" and "too_short" in err_type:
+            message = "Le mot de passe doit contenir au moins 8 caractères."
+        elif field == "password" and "too_long" in err_type:
+            message = "Le mot de passe est trop long (max 128 caractères)."
+        elif field == "fullName":
+            message = "Veuillez saisir votre nom complet."
+        elif field == "email":
+            message = "Veuillez saisir une adresse email valide."
+        elif first.get("msg"):
+            message = str(first["msg"])
+    return JSONResponse(status_code=422, content={"error": message})
 
 
 # ---------------- SCHEMAS ----------------
@@ -383,13 +409,30 @@ def _run_async_ingestion(
 @app.get("/health")
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "service": "memorix-fastapi"}
+    return {
+        "status": "ok",
+        "service": "memorix-fastapi",
+        "ai": get_ai_config_summary(),
+    }
 
 
 # ---------------- AUTH ----------------
 @app.post("/api/auth/register", status_code=201)
 def register(body: RegisterBody, db: Session = Depends(get_db)):
     email = body.email.strip().lower()
+    full_name = body.fullName.strip()
+    if not full_name:
+        raise HTTPException(status_code=400, detail="Veuillez saisir votre nom complet.")
+    if "@" not in email or "." not in email.split("@")[-1]:
+        raise HTTPException(
+            status_code=400, detail="Veuillez saisir une adresse email valide."
+        )
+    if len(body.password) < 8:
+        raise HTTPException(
+            status_code=400,
+            detail="Le mot de passe doit contenir au moins 8 caractères.",
+        )
+
     existing = db.scalar(select(User).where(User.email == email))
     if existing:
         raise HTTPException(
@@ -407,18 +450,32 @@ def register(body: RegisterBody, db: Session = Depends(get_db)):
         id=user_id,
         email=email,
         password_hash=hash_password(body.password),
-        full_name=body.fullName.strip(),
+        full_name=full_name,
         study_level=level,
         theme_preference="dark",
         language="fr",
         reminders_json={"enabled": True, "time": "19:00", "days": [0, 1, 2, 3, 4]},
         global_mastery=0,
     )
-    db.add(user)
-    db.add(MasteryEvolution(user_id=user_id, label="Auj.", score=0, order_index=0))
-    db.commit()
-    db.refresh(user)
+    try:
+        db.add(user)
+        # Flush parent user row before inserting dependent MasteryEvolution row
+        db.flush()
+        db.add(MasteryEvolution(user_id=user.id, label="Auj.", score=0, order_index=0))
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if "email" in str(exc).lower() or "unique" in str(exc).lower():
+            raise HTTPException(
+                status_code=409,
+                detail="Un compte existe déjà avec cet email.",
+            ) from exc
+        raise HTTPException(
+            status_code=500,
+            detail="Impossible de créer le compte suite à une erreur de base de données.",
+        ) from exc
 
+    db.refresh(user)
     token = sign_token(user.id)
     return {"token": token, "user": serialize_user(user, db)}
 
@@ -637,6 +694,40 @@ def update_subject(
     return {"subject": serialize_subject(subj, db)}
 
 
+@app.delete("/api/subjects/{subject_id}")
+def delete_subject(
+    subject_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    subj = db.get(Subject, subject_id)
+    if not subj or subj.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Matière introuvable.")
+
+    courses = db.scalars(
+        select(Course).where(Course.subject_id == subj.id, Course.user_id == user.id)
+    ).all()
+    course_ids = [c.id for c in courses]
+    for cid in course_ids:
+        delete_course_vectors(cid)
+        docs = db.scalars(select(Document).where(Document.course_id == cid)).all()
+        for d in docs:
+            _pending_uploads.pop(d.id, None)
+
+    if course_ids:
+        db.execute(
+            delete(RagSession).where(
+                RagSession.user_id == user.id,
+                RagSession.course_id.in_(course_ids),
+            )
+        )
+
+    db.delete(subj)
+    db.commit()
+    recalculate_mastery(db, user.id)
+    return {"deleted": True, "subjectId": subject_id}
+
+
 @app.post("/api/courses", status_code=201)
 def create_course(
     body: CreateCourseBody,
@@ -660,6 +751,33 @@ def create_course(
     db.add(course)
     db.commit()
     return {"course": serialize_course(course, db)}
+
+
+@app.delete("/api/courses/{course_id}")
+def delete_course(
+    course_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    course = db.get(Course, course_id)
+    if not course or course.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Cours introuvable.")
+
+    delete_course_vectors(course.id)
+    docs = db.scalars(select(Document).where(Document.course_id == course.id)).all()
+    for d in docs:
+        _pending_uploads.pop(d.id, None)
+
+    db.execute(
+        delete(RagSession).where(
+            RagSession.user_id == user.id,
+            RagSession.course_id == course.id,
+        )
+    )
+    db.delete(course)
+    db.commit()
+    recalculate_mastery(db, user.id)
+    return {"deleted": True, "courseId": course_id}
 
 
 @app.post("/api/courses/{course_id}/summarize")
@@ -926,6 +1044,81 @@ def retry_document(
     return {"document": serialize_document(doc)}
 
 
+@app.get("/api/documents/{doc_id}/content")
+def document_content(
+    doc_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    doc = db.get(Document, doc_id)
+    if not doc or doc.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Document introuvable.")
+
+    chunks = db.scalars(
+        select(DocumentChunk)
+        .where(
+            DocumentChunk.document_id == doc.id,
+            DocumentChunk.user_id == user.id,
+        )
+        .order_by(DocumentChunk.page_number.asc(), DocumentChunk.id.asc())
+    ).all()
+
+    pages_map: dict[int, list[str]] = {}
+    for ch in chunks:
+        pages_map.setdefault(ch.page_number, []).append(ch.text_content.strip())
+
+    pages = [
+        {
+            "pageNumber": page_num,
+            "text": "\n\n".join(part for part in parts if part),
+        }
+        for page_num, parts in sorted(pages_map.items())
+    ]
+    full_text = "\n\n".join(
+        f"--- Page {p['pageNumber']} ---\n{p['text']}" if len(pages) > 1 else p["text"]
+        for p in pages
+    )
+    return {
+        "document": serialize_document(doc),
+        "pages": pages,
+        "fullText": full_text,
+    }
+
+
+@app.delete("/api/documents/{doc_id}")
+def delete_document(
+    doc_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    doc = db.get(Document, doc_id)
+    if not doc or doc.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Document introuvable.")
+
+    course_id = doc.course_id
+    delete_document_vectors(doc.id)
+    _pending_uploads.pop(doc.id, None)
+    db.delete(doc)
+    db.flush()
+
+    course = db.get(Course, course_id)
+    if course and isinstance(course.summary_json, dict):
+        remaining_indexed = (
+            db.query(Document)
+            .filter(
+                Document.course_id == course_id,
+                Document.indexing_status == "INDEXE",
+            )
+            .count()
+        )
+        updated_summary = dict(course.summary_json)
+        updated_summary["sourceDocCount"] = remaining_indexed
+        course.summary_json = updated_summary
+
+    db.commit()
+    return {"deleted": True, "documentId": doc_id}
+
+
 # ---------------- AUDIO TRANSCRIPTION ----------------
 @app.post("/api/audio/transcribe")
 async def audio_transcribe(
@@ -1128,6 +1321,20 @@ def rag_history(
             continue
         out.append(serialize_rag_session(s))
     return {"sessions": out}
+
+
+@app.delete("/api/rag/history/{session_id}")
+def delete_rag_session(
+    session_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    session = db.get(RagSession, session_id)
+    if not session or session.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Session introuvable.")
+    db.delete(session)
+    db.commit()
+    return {"deleted": True, "sessionId": session_id}
 
 
 # ---------------- SEMANTIC SEARCH ----------------
@@ -1527,6 +1734,52 @@ def quiz_submit(
     db.commit()
     recalculate_mastery(db, user.id)
     return {"quiz": serialize_quiz(quiz)}
+
+
+@app.get("/api/quizzes")
+def list_quizzes(
+    courseId: str = Query(""),
+    onlyCompleted: bool = Query(False),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    stmt = (
+        select(Quiz)
+        .where(Quiz.user_id == user.id)
+        .order_by(Quiz.taken_at.desc())
+    )
+    if courseId:
+        stmt = stmt.where(Quiz.course_id == courseId)
+    if onlyCompleted:
+        stmt = stmt.where(Quiz.score_obtained.is_not(None))
+    quizzes = db.scalars(stmt).all()
+    return {"quizzes": [serialize_quiz(q) for q in quizzes]}
+
+
+@app.get("/api/quizzes/{quiz_id}")
+def get_quiz_detail(
+    quiz_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    quiz = db.get(Quiz, quiz_id)
+    if not quiz or quiz.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Quiz introuvable.")
+    return {"quiz": serialize_quiz(quiz)}
+
+
+@app.delete("/api/quizzes/{quiz_id}")
+def delete_quiz(
+    quiz_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    quiz = db.get(Quiz, quiz_id)
+    if not quiz or quiz.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Quiz introuvable.")
+    db.delete(quiz)
+    db.commit()
+    return {"deleted": True, "quizId": quiz_id}
 
 
 # ---------------- FLASHCARDS ----------------

@@ -7,6 +7,7 @@ import {
   Palette,
   Shield,
   Sun,
+  Trash2,
   User,
   Volume2,
   VolumeX,
@@ -14,6 +15,8 @@ import {
 } from 'lucide-react-native';
 import React, { useState } from 'react';
 import {
+  ActivityIndicator,
+  Modal,
   Pressable,
   StyleSheet,
   Switch,
@@ -35,6 +38,7 @@ interface ProfileViewProps {
   user: UserProfile;
   subjects: Subject[];
   theme: AppTheme;
+  offline?: boolean;
   offlineSimulated: boolean;
   onToggleOfflineSimulated: () => void;
   onUserUpdated: (user: UserProfile) => void;
@@ -56,6 +60,7 @@ export function ProfileView({
   user,
   subjects,
   theme,
+  offline = false,
   offlineSimulated,
   onToggleOfflineSimulated,
   onUserUpdated,
@@ -67,6 +72,9 @@ export function ProfileView({
   >('main');
   const [saving, setSaving] = useState(false);
   const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled());
+  const [subjectToDelete, setSubjectToDelete] = useState<Subject | null>(null);
+  const [deletingSubject, setDeletingSubject] = useState(false);
+  const [subjectError, setSubjectError] = useState<string | null>(null);
 
   const handleToggleSound = (val: boolean) => {
     setSoundOn(val);
@@ -309,10 +317,113 @@ export function ProfileView({
                     />
                   );
                 })}
+                {!offline && (
+                  <Pressable
+                    onPress={() => {
+                      playTap();
+                      setSubjectError(null);
+                      setSubjectToDelete(subj);
+                    }}
+                    accessibilityLabel={`Supprimer ${subj.name}`}
+                    style={[
+                      styles.subjectTrashBtn,
+                      {
+                        backgroundColor: theme.redBg,
+                        borderColor: theme.redBorder,
+                      },
+                    ]}
+                  >
+                    <Trash2 size={14} color={theme.redText} />
+                  </Pressable>
+                )}
               </View>
             </View>
           ))}
         </View>
+
+        <Modal
+          visible={Boolean(subjectToDelete)}
+          transparent
+          animationType="fade"
+          onRequestClose={() => {
+            if (!deletingSubject) setSubjectToDelete(null);
+          }}
+        >
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => {
+              if (!deletingSubject) setSubjectToDelete(null);
+            }}
+          >
+            <Pressable
+              onPress={() => {}}
+              style={[
+                styles.modalCard,
+                { backgroundColor: theme.surface, borderColor: theme.border },
+              ]}
+            >
+              <Text style={[styles.titleMd, { color: theme.text }]}>
+                Supprimer cette matière ?
+              </Text>
+              <Text style={[styles.metaSmall, { color: theme.textMuted }]}>
+                « {subjectToDelete?.name} » et tous ses cours, documents, fiches
+                et quiz seront définitivement supprimés.
+              </Text>
+              {subjectError && (
+                <Text style={[styles.metaSmall, { color: theme.redText }]}>
+                  {subjectError}
+                </Text>
+              )}
+              <View style={styles.modalActions}>
+                <Pressable
+                  disabled={deletingSubject}
+                  onPress={() => setSubjectToDelete(null)}
+                  style={[
+                    styles.modalCancelBtn,
+                    { backgroundColor: theme.card, borderColor: theme.border },
+                  ]}
+                >
+                  <Text style={[styles.boldSmall, { color: theme.text }]}>
+                    Annuler
+                  </Text>
+                </Pressable>
+                <Pressable
+                  disabled={deletingSubject}
+                  onPress={async () => {
+                    if (!subjectToDelete) return;
+                    setDeletingSubject(true);
+                    setSubjectError(null);
+                    try {
+                      await api.deleteSubject(subjectToDelete.id);
+                      setSubjectToDelete(null);
+                      onSubjectsRefresh();
+                    } catch (err) {
+                      setSubjectError(
+                        (err as Error).message ||
+                          'Impossible de supprimer la matière.'
+                      );
+                    } finally {
+                      setDeletingSubject(false);
+                    }
+                  }}
+                  style={[
+                    styles.modalDeleteBtn,
+                    { opacity: deletingSubject ? 0.65 : 1 },
+                  ]}
+                >
+                  {deletingSubject ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Trash2 size={14} color="#FFFFFF" />
+                  )}
+                  <Text style={styles.modalDeleteText}>
+                    {deletingSubject ? 'Suppression…' : 'Supprimer'}
+                  </Text>
+                </Pressable>
+              </View>
+            </Pressable>
+          </Pressable>
+        </Modal>
       </View>
     );
   }
@@ -749,5 +860,54 @@ const styles = StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
+  },
+  subjectTrashBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 4,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 18,
+    gap: 10,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 8,
+  },
+  modalCancelBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalDeleteBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 12,
+    backgroundColor: '#DC2626',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  modalDeleteText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
   },
 });
