@@ -154,7 +154,7 @@ export function AnimatedPage({
 
 const styles = StyleSheet.create({
   confettiLayer: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',

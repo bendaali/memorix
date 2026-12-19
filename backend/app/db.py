@@ -9,6 +9,7 @@ import bcrypt
 from sqlalchemy import create_engine, func, inspect, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.knowledge import connect, course_nodes, level, sync_graph
 from app.models import (
     Base,
     Course,
@@ -119,9 +120,7 @@ def serialize_user(user: User, db: Session) -> dict[str, Any]:
         )
         or 0
     )
-    quizzes_count = (
-        12 + completed_quizzes if user.id == "user-demo-supcom" else completed_quizzes
-    )
+    quizzes_count = completed_quizzes
     return {
         "id": user.id,
         "email": user.email,
@@ -226,7 +225,7 @@ def serialize_recommendation(rec: Recommendation) -> dict[str, Any]:
     }
 
 
-def recalculate_mastery(db: Session, user_id: str) -> None:
+def recalculate_mastery(db: Session, user_id: str, *, record_quiz: bool = False) -> None:
     user = db.get(User, user_id)
     if not user:
         return
@@ -252,27 +251,17 @@ def recalculate_mastery(db: Session, user_id: str) -> None:
         .where(MasteryEvolution.user_id == user_id)
         .order_by(MasteryEvolution.order_index.asc())
     ).all()
-    if not evo:
-        db.add(MasteryEvolution(user_id=user_id, label="Auj.", score=avg, order_index=0))
+    if record_quiz and evo:
+        evo[-1].label = f"Q{evo[-1].order_index + 1}"
+        for old in evo[:-6]:
+            db.delete(old)
+    if not evo or record_quiz:
+        index = evo[-1].order_index + 1 if evo else 0
+        db.add(MasteryEvolution(user_id=user_id, label="Auj.", score=avg, order_index=index))
     else:
         evo[-1].label = "Auj."
         evo[-1].score = avg
     db.commit()
-
-
-_LEGACY_TABLES_TO_RESET = (
-    "document_chunks",
-    "mastery_evolution",
-    "recommendations",
-    "flashcards",
-    "mastery_nodes",
-    "quizzes",
-    "sessions_rag",
-    "documents",
-    "cours",
-    "matieres",
-    "utilisateurs",
-)
 
 
 def _needs_legacy_schema_reset() -> bool:
@@ -317,18 +306,38 @@ def init_db_and_seed() -> None:
                 raise last_err
 
     if _needs_legacy_schema_reset():
-        print("[DB] Legacy UUID schema detected — resetting tables to Memorix v2 schema.")
-        with engine.begin() as conn:
-            for tbl in _LEGACY_TABLES_TO_RESET:
-                conn.execute(text(f'DROP TABLE IF EXISTS "{tbl}" CASCADE'))
+        raise RuntimeError("Legacy Memorix schema detected. Back up and migrate the database before starting.")
 
     Base.metadata.create_all(bind=engine)
     db = SessionLocal()
     try:
         existing_count = db.scalar(select(func.count(User.id))) or 0
-        if existing_count > 0:
-            return
-        _seed_demo_data(db)
+        if not existing_count:
+            _seed_demo_data(db)
+            db.flush()
+        # Earlier demo releases counted placeholder pages as extra chunks.
+        for doc in db.scalars(select(Document).where(Document.user_id == "user-demo-supcom")):
+            if doc.id in {"doc-routage-pdf", "doc-osi-pdf", "doc-bd-pdf"}:
+                doc.chunk_count = db.scalar(select(func.count(DocumentChunk.id)).where(
+                    DocumentChunk.document_id == doc.id
+                ))
+        demo = course_nodes(db, "course-routage")
+        by_id = {n.id: n for n in demo}
+        if {"node-vlan", "node-osi", "node-trunk"} <= by_id.keys():
+            by_id["node-vlan"].parent_ids_json = ["node-osi"]
+            by_id["node-trunk"].parent_ids_json = ["node-vlan"]
+            connect(demo, {})
+        # Backfill courses imported before automatic concept extraction.
+        for course in db.scalars(select(Course).where(
+            Course.chunks.any(), ~Course.mastery_nodes.any()
+        )).all():
+            sync_graph(db, course)
+        # The demo flashcard predates the generated IDs of the SQL graph.
+        card = db.get(Flashcard, "fc-4")
+        if card and card.course_id == "course-bd" and card.notion_id == "node-bd-3nf":
+            term = next((n for n in course_nodes(db, card.course_id) if n.label == "3NF"), None)
+            if term:
+                card.notion_id = term.id
         db.commit()
     finally:
         db.close()
@@ -494,7 +503,7 @@ def _seed_demo_data(db: Session) -> None:
             doc_type="PDF_NATIF",
             size_bytes=1_840_200,
             page_count=24,
-            chunk_count=6,
+            chunk_count=4,
             indexing_status="INDEXE",
             steps_completed_json=done_steps,
             created_at=now - timedelta(days=5),
@@ -507,7 +516,7 @@ def _seed_demo_data(db: Session) -> None:
             doc_type="PDF_NATIF",
             size_bytes=1_120_400,
             page_count=12,
-            chunk_count=3,
+            chunk_count=2,
             indexing_status="INDEXE",
             steps_completed_json=done_steps,
             created_at=now - timedelta(days=4),
@@ -520,7 +529,7 @@ def _seed_demo_data(db: Session) -> None:
             doc_type="PDF_NATIF",
             size_bytes=980_500,
             page_count=10,
-            chunk_count=3,
+            chunk_count=2,
             indexing_status="INDEXE",
             steps_completed_json=done_steps,
             created_at=now - timedelta(days=4),
@@ -663,12 +672,12 @@ def _seed_demo_data(db: Session) -> None:
          "Calcul et sélection des meilleurs chemins entre sous-réseaux IP.", ["Chap. 3 • p.12", "Chap. 3 • p.15"], ["node-osi", "node-tcpip"], 2),
         ("node-ospf", "OSPF", "Protocole OSPF", 68, "moyen", "Chap. 3 • État des liens (Dijkstra)",
          "Protocole à état des liens construisant une LSDB et exécutant Dijkstra.", ["Chap. 3 • p.12"], ["node-routage"], 3),
-        ("node-rip", "RIP", "Vecteur de distance (RIP)", 54, "moyen", "Chap. 3 • Limité à 15 sauts",
+        ("node-rip", "RIP", "Vecteur de distance (RIP)", 54, "faible", "Chap. 3 • Limité à 15 sauts",
          "Chaque routeur partage sa table avec ses voisins. La métrique est le nombre de sauts (15 max pour RIP).", ["Chap. 3 • p.15"], ["node-routage"], 3),
         ("node-vlan", "VLAN", "Segmentation VLAN", 42, "faible", "Chap. 4 • Segmentation & 802.1Q",
-         "Isolation logique des domaines de diffusion de niveau 2.", ["Chap. 4 • p.3"], ["node-routage"], 3),
+         "Isolation logique des domaines de diffusion de niveau 2.", ["Chap. 4 • p.3"], ["node-osi"], 2),
         ("node-trunk", "Trunk", "Trunking VLAN", 48, "faible", "Chap. 4 • Ports trunk inter-switch",
-         "Lien multiplexant plusieurs VLAN via étiquetage IEEE 802.1Q.", ["Chap. 4 • p.3"], ["node-routage"], 3),
+         "Lien multiplexant plusieurs VLAN via étiquetage IEEE 802.1Q.", ["Chap. 4 • p.3"], ["node-vlan"], 3),
     ]
     for nid, lbl, ft, pct, lvl, desc, defn, seen, parents, tier in nodes_data:
         db.add(
@@ -679,7 +688,7 @@ def _seed_demo_data(db: Session) -> None:
                 label=lbl,
                 full_title=ft,
                 mastery_percent=pct,
-                level=lvl,
+                level=level(pct),
                 description=desc,
                 definition=defn,
                 seen_in_json=seen,

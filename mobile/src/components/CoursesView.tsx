@@ -148,39 +148,38 @@ export function CoursesView({
   };
 
   useEffect(() => {
-    if (!activeCourse) {
-      setFlashcards([]);
-      setCourseQuizzes([]);
-      return;
-    }
-    if (offline) {
-      void loadOfflineCache().then((cache) => {
-        const cached = cache.flashcards || [];
-        setFlashcards(cached.filter((f) => f.courseId === activeCourse.id));
-        const cachedQ = cache.cachedQuizzes || [];
-        setCourseQuizzes(cachedQ.filter((q) => q.courseId === activeCourse.id));
-      });
-      return;
-    }
-    void api
-      .flashcards(activeCourse.id)
-      .then((r) => setFlashcards(r.flashcards))
-      .catch(() => {});
-
-    setLoadingQuizzes(true);
-    void api
-      .quizzes(activeCourse.id)
-      .then((r) => setCourseQuizzes(r.quizzes))
-      .catch(() => {
-        void loadOfflineCache().then((cache) => {
-          const cachedQ = cache.cachedQuizzes || [];
-          setCourseQuizzes(
-            cachedQ.filter((q) => q.courseId === activeCourse.id)
-          );
-        });
-      })
-      .finally(() => setLoadingQuizzes(false));
-  }, [activeCourse?.id, offline]);
+    let current = true;
+    setCardIndex(0);
+    setFlashcards([]);
+    setCourseQuizzes([]);
+    setLoadingQuizzes(false);
+    if (!activeCourse) return;
+    const courseId = activeCourse.id;
+    const load = async () => {
+      if (!offline) {
+        setLoadingQuizzes(true);
+        try {
+          const [cards, history] = await Promise.all([api.flashcards(courseId), api.quizzes(courseId)]);
+          if (current) {
+            setFlashcards(cards.flashcards);
+            setCourseQuizzes(history.quizzes);
+          }
+          return;
+        } catch {
+          // Use only this course's cached items if the connection was lost.
+        } finally {
+          if (current) setLoadingQuizzes(false);
+        }
+      }
+      const cached = await loadOfflineCache();
+      if (current) {
+        setFlashcards((cached.flashcards || []).filter(f => f.courseId === courseId));
+        setCourseQuizzes((cached.cachedQuizzes || []).filter(q => q.courseId === courseId));
+      }
+    };
+    void load();
+    return () => { current = false; };
+  }, [activeCourse?.id, activeCourse?.documents.length, offline]);
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
@@ -217,18 +216,20 @@ export function CoursesView({
   useEffect(() => {
     const q = searchQuery.trim();
     if (!q || offline) {
+      setSearching(false);
       setSearchResults([]);
       return;
     }
+    let current = true;
     const timer = setTimeout(() => {
       setSearching(true);
       void api
         .search(q, searchFilter)
-        .then((res) => setSearchResults(res.results))
-        .catch(() => setSearchResults([]))
-        .finally(() => setSearching(false));
+        .then((res) => { if (current) setSearchResults(res.results); })
+        .catch(() => { if (current) setSearchResults([]); })
+        .finally(() => { if (current) setSearching(false); });
     }, 280);
-    return () => clearTimeout(timer);
+    return () => { current = false; clearTimeout(timer); };
   }, [searchQuery, searchFilter, offline]);
 
   const handleRefreshSummary = async () => {

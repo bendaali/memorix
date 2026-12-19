@@ -15,6 +15,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -40,6 +41,7 @@ import {
   getStoredToken,
   isConnectionError,
   loadOfflineCache,
+  saveOfflineCache,
   setStoredToken,
 } from './src/lib/api';
 import {
@@ -91,6 +93,8 @@ function MemorixShell() {
     string | null
   >(null);
 
+  const [selectedNodeId, setSelectedNodeId] = useState<string>();
+  const [practiceOnly, setPracticeOnly] = useState(false);
   const [activeQuiz, setActiveQuiz] = useState<QuizSession | null>(null);
   const [generatingQuiz, setGeneratingQuiz] = useState(false);
   const [quizError, setQuizError] = useState<string | null>(null);
@@ -138,6 +142,7 @@ function MemorixShell() {
       api.dashboard(timeoutMs),
       api.progression(timeoutMs),
     ]);
+    await saveOfflineCache({ dashboard: dashRes, progression: progRes });
     setDashboard(dashRes);
     setProgression(progRes);
     setUser(dashRes.user);
@@ -343,17 +348,25 @@ function MemorixShell() {
   const handleStartQuiz = async (
     courseId: string,
     weakNotions: string[] = [],
-    count = 5
+    count = 5,
+    replayId?: string
   ) => {
     setQuizError(null);
+
+    setPracticeOnly(false);
+    const focus = progression?.graphNodes.find(n => n.courseId === courseId && weakNotions.includes(n.label));
+    if (focus) setSelectedNodeId(focus.id);
 
     const openCachedQuiz = async (): Promise<boolean> => {
       const cache = await loadOfflineCache();
       const cached = cache.cachedQuizzes || [];
-      const match = cached.find((q) => q.courseId === courseId) || cached[0];
+      const match = cached.find(q => q.courseId === courseId && (!replayId || q.id === replayId)
+        && (!weakNotions.length || q.questions.some(item => weakNotions.includes(item.notionTag))));
       if (match) {
         playWhoosh();
-        setActiveQuiz({ ...match, scoreObtained: null, corrections: [] });
+        setPracticeOnly(true);
+        const questions = match.questions.filter(q => !weakNotions.length || weakNotions.includes(q.notionTag));
+        setActiveQuiz({ ...match, questions, scoreObtained: null, corrections: [], recommendations: [] });
         return true;
       }
       return false;
@@ -370,7 +383,7 @@ function MemorixShell() {
     playPop();
     setGeneratingQuiz(true);
     try {
-      const res = await api.generateQuiz({ courseId, weakNotions, count });
+      const res = await api.generateQuiz({ courseId, weakNotions, count, replayId });
       playWhoosh();
       setActiveQuiz(res.quiz);
     } catch {
@@ -384,15 +397,12 @@ function MemorixShell() {
   };
 
   const handleReplayQuiz = (quiz: QuizSession) => {
-    setQuizError(null);
-    playWhoosh();
-    setActiveQuiz({
-      ...quiz,
-      scoreObtained: null,
-      corrections: [],
-      weakNotions: [],
-      recommendations: [],
-    });
+    if (!isOffline) {
+      void handleStartQuiz(quiz.courseId, [], quiz.questions.length, quiz.id);
+      return;
+    }
+    setPracticeOnly(true);
+    setActiveQuiz({ ...quiz, scoreObtained: null, corrections: [], weakNotions: [], recommendations: [] });
   };
 
   const handleOpenCourseById = (courseId: string) => {
@@ -420,6 +430,7 @@ function MemorixShell() {
     playTap();
     void setStoredToken(null);
     setUser(null);
+    setSelectedNodeId(undefined);
     setDashboard(null);
     setProgression(null);
     setActiveQuiz(null);
@@ -560,6 +571,7 @@ function MemorixShell() {
 
       {/* Scrollable Main Content */}
       <ScrollView
+        key={activeQuiz?.id ?? activeTab}
         style={{ flex: 1 }}
         contentContainerStyle={[
           styles.mainScroll,
@@ -613,7 +625,7 @@ function MemorixShell() {
             <QuizRunnerView
               quiz={activeQuiz}
               theme={theme}
-              offline={isOffline}
+              offline={isOffline || practiceOnly}
               onClose={() => {
                 playWhoosh();
                 setActiveQuiz(null);
@@ -640,7 +652,8 @@ function MemorixShell() {
                 setCaptureDefaultCourseId(null);
                 setCaptureOpen(true);
               }}
-              onStartTargetedQuiz={(cid) => void handleStartQuiz(cid, [], 5)}
+              onStartTargetedQuiz={(cid) => void handleStartQuiz(cid,
+                dashboard.weakNotions.filter(n => n.courseId === cid).slice(0, 2).map(n => n.label), 5)}
               onOpenProgression={() => navigateTab('progression')}
             />
           ) : activeTab === 'cours' ? (
@@ -689,6 +702,8 @@ function MemorixShell() {
           ) : activeTab === 'progression' && progression ? (
             <ProgressionView
               data={progression}
+              selectedId={selectedNodeId}
+              onSelect={setSelectedNodeId}
               theme={theme}
               offline={isOffline}
               onStartTargetedQuiz={(cid, weak) =>
@@ -875,10 +890,16 @@ function MemorixShell() {
 }
 
 export default function App() {
-  return (
-    <SafeAreaProvider>
+  const shell = (
+    <SafeAreaProvider style={{ width: '100%', height: '100%', maxWidth: 680 }}>
       <MemorixShell />
     </SafeAreaProvider>
+  );
+  if (Platform.OS !== 'web') return shell;
+  return (
+    <View style={{ flex: 1, height: '100%', alignItems: 'center', backgroundColor: '#10172B' }}>
+      {shell}
+    </View>
   );
 }
 

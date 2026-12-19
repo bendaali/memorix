@@ -215,4 +215,5 @@ export interface ProgressionPayload {
   weakNotions: MasteryNode[];
   recommendations: RevisionRecommendation[];
   graphNodes: MasteryNode[];
+  courseTitles?: Record<string, string>;
 }

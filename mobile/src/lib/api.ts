@@ -23,12 +23,16 @@ const OFFLINE_CACHE_KEY = 'memorix_offline_cache_v1';
 
 let memoryToken: string | null = null;
 let memoryCache: OfflineCacheData = {};
+let cacheWrite = Promise.resolve();
+let sessionVersion = 0;
 
 export function getApiBaseUrl(): string {
   const envUrl = process.env.EXPO_PUBLIC_API_URL?.trim();
   if (envUrl) {
     return envUrl.replace(/\/+$/, '');
   }
+
+  if (Platform.OS === 'web') return window.location.origin;
 
   // Auto-detect LAN host IP when running inside Expo Go on a physical phone
   const hostUri =
@@ -50,6 +54,7 @@ export function getApiBaseUrl(): string {
 
 export async function getStoredToken(): Promise<string | null> {
   if (memoryToken) return memoryToken;
+  if (Platform.OS === 'web') return null;
   try {
     const token = await SecureStore.getItemAsync(TOKEN_KEY);
     memoryToken = token;
@@ -61,6 +66,11 @@ export async function getStoredToken(): Promise<string | null> {
 
 export async function setStoredToken(token: string | null): Promise<void> {
   memoryToken = token;
+  sessionVersion++;
+  await cacheWrite;
+  memoryCache = {};
+  await AsyncStorage.removeItem(OFFLINE_CACHE_KEY).catch(() => {});
+  if (Platform.OS === 'web') return;
   try {
     if (token) {
       await SecureStore.setItemAsync(TOKEN_KEY, token);
@@ -82,6 +92,7 @@ export interface OfflineCacheData {
 }
 
 export async function loadOfflineCache(): Promise<OfflineCacheData> {
+  if (Platform.OS === 'web') return memoryCache;
   try {
     const raw = await AsyncStorage.getItem(OFFLINE_CACHE_KEY);
     const parsed = raw ? (JSON.parse(raw) as OfflineCacheData) : {};
@@ -92,21 +103,28 @@ export async function loadOfflineCache(): Promise<OfflineCacheData> {
   }
 }
 
-export async function saveOfflineCache(
-  patch: Partial<OfflineCacheData>
+export function saveOfflineCache(
+  patch: Partial<OfflineCacheData> | ((current: OfflineCacheData) => Partial<OfflineCacheData>)
 ): Promise<void> {
-  try {
+  const version = sessionVersion;
+  cacheWrite = cacheWrite.then(async () => {
+    if (version !== sessionVersion) return;
     const current = await loadOfflineCache();
-    const next: OfflineCacheData = {
+    const next = {
       ...current,
-      ...patch,
+      ...(typeof patch === 'function' ? patch(current) : patch),
       updatedAt: new Date().toISOString(),
     };
+    if (next.dashboard) {
+      const courses = new Set(next.dashboard.subjects.flatMap(s => s.courses.map(c => c.id)));
+      next.flashcards = next.flashcards?.filter(f => courses.has(f.courseId));
+      next.cachedQuizzes = next.cachedQuizzes?.filter(q => courses.has(q.courseId));
+      next.ragHistory = next.ragHistory?.filter(r => !r.courseId || courses.has(r.courseId));
+    }
     memoryCache = next;
-    await AsyncStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore storage errors
-  }
+    if (Platform.OS !== 'web') await AsyncStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify(next));
+  }).catch(() => {});
+  return cacheWrite;
 }
 
 export interface ReactNativeFilePayload {
@@ -294,6 +312,7 @@ async function apiFetch<T>(
   init: RequestInit = {},
   timeoutMs = DEFAULT_TIMEOUT_MS
 ): Promise<T> {
+  const version = sessionVersion;
   const token = await getStoredToken();
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -350,6 +369,7 @@ async function apiFetch<T>(
   if (!res.ok) {
     throw new ApiHttpError(res.status, extractErrorMessage(data, res.status));
   }
+  if (version !== sessionVersion) throw new ApiHttpError(401, 'Session terminée.');
   return data;
 }
 
@@ -394,7 +414,6 @@ export const api = {
 
   async dashboard(timeoutMs = DEFAULT_TIMEOUT_MS) {
     const data = await apiFetch<DashboardPayload>('/api/dashboard', {}, timeoutMs);
-    await saveOfflineCache({ dashboard: data });
     return data;
   },
 
@@ -404,7 +423,6 @@ export const api = {
       {},
       timeoutMs
     );
-    await saveOfflineCache({ progression: data });
     return data;
   },
 
@@ -621,8 +639,8 @@ export const api = {
     );
   },
 
-  askRag(question: string, courseId: string | null) {
-    return apiFetch<{ session: RagSession }>(
+  async askRag(question: string, courseId: string | null) {
+    const data = await apiFetch<{ session: RagSession }>(
       '/api/rag/ask',
       {
         method: 'POST',
@@ -630,13 +648,17 @@ export const api = {
       },
       LONG_TIMEOUT_MS
     );
+    await saveOfflineCache(c => ({
+      ragHistory: [data.session, ...(c.ragHistory || []).filter(r => r.id !== data.session.id)].slice(0, 30),
+    }));
+    return data;
   },
 
   async ragHistory(q = '') {
     const data = await apiFetch<{ sessions: RagSession[] }>(
       `/api/rag/history?q=${encodeURIComponent(q)}`
     );
-    if (!q) await saveOfflineCache({ ragHistory: data.sessions });
+    if (!q) await saveOfflineCache({ ragHistory: data.sessions.slice(0, 30) });
     return data;
   },
 
@@ -669,6 +691,7 @@ export const api = {
     courseId: string;
     weakNotions?: string[];
     count?: number;
+    replayId?: string;
   }) {
     const data = await apiFetch<{ quiz: QuizSession }>(
       '/api/quiz/generate',
@@ -711,9 +734,9 @@ export const api = {
   async quizzes(courseId = '') {
     const qs = courseId ? `?courseId=${encodeURIComponent(courseId)}` : '';
     const data = await apiFetch<{ quizzes: QuizSession[] }>(`/api/quizzes${qs}`);
-    if (!courseId) {
-      await saveOfflineCache({ cachedQuizzes: data.quizzes.slice(0, 15) });
-    }
+    await saveOfflineCache(c => ({
+      cachedQuizzes: [...data.quizzes, ...(courseId ? (c.cachedQuizzes || []).filter(q => q.courseId !== courseId) : [])].slice(0, 15),
+    }));
     return data;
   },
 
@@ -739,17 +762,23 @@ export const api = {
     const data = await apiFetch<{ flashcards: FlashcardItem[] }>(
       `/api/flashcards${courseId ? `?courseId=${encodeURIComponent(courseId)}` : ''}`
     );
-    if (!courseId) await saveOfflineCache({ flashcards: data.flashcards });
+    await saveOfflineCache(c => ({
+      flashcards: [...data.flashcards, ...(courseId ? (c.flashcards || []).filter(f => f.courseId !== courseId) : [])],
+    }));
     return data;
   },
 
-  reviewFlashcard(id: string, confidence: FlashcardConfidence) {
-    return apiFetch<{ flashcard: FlashcardItem }>(
+  async reviewFlashcard(id: string, confidence: FlashcardConfidence) {
+    const data = await apiFetch<{ flashcard: FlashcardItem }>(
       `/api/flashcards/${id}/review`,
       {
         method: 'POST',
         body: JSON.stringify({ confidence }),
       }
     );
+    await saveOfflineCache(c => ({
+      flashcards: c.flashcards?.map(f => f.id === id ? data.flashcard : f),
+    }));
+    return data;
   },
 };

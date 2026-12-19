@@ -689,7 +689,7 @@ export function CaptureModal({
                             { color: theme.amberText },
                           ]}
                         >
-                          En cours
+                          {activeDoc.stepsCompleted.indexed ? "Préparation des fiches…" : "En cours"}
                         </Text>
                       </View>
                     )}

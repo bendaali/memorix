@@ -9,17 +9,16 @@
   ],
   "models": {
     "text": [
-      "gemini-4-hydrogen",
-      "gemini-3.1-flash-lite"
+      "gemini-3.1-flash-lite",
+      "gemini-4-hydrogen"
     ],
     "vision": [
-      "gemini-4-hydrogen",
-      "gemini-3.1-flash-lite"
+      "gemini-3.1-flash-lite",
+      "gemini-4-hydrogen"
     ],
     "audio": [
-      "gemini-3.5-transcribe",
-      "gemini-4-hydrogen",
-      "gemini-3.1-flash-lite"
+      "gemini-3.1-flash-lite",
+      "gemini-4-hydrogen"
     ],
     "embedding": [
       "gemini-embedding-2"

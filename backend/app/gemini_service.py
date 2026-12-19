@@ -13,9 +13,9 @@ from google.genai import types
 T = TypeVar("T")
 
 _DEFAULT_MODELS: dict[str, list[str]] = {
-    "text": ["gemini-4-hydrogen", "gemini-3.1-flash-lite"],
-    "vision": ["gemini-4-hydrogen", "gemini-3.1-flash-lite"],
-    "audio": ["gemini-3.5-transcribe", "gemini-4-hydrogen", "gemini-3.1-flash-lite"],
+    "text": ["gemini-3.1-flash-lite", "gemini-4-hydrogen"],
+    "vision": ["gemini-3.1-flash-lite", "gemini-4-hydrogen"],
+    "audio": ["gemini-3.1-flash-lite", "gemini-4-hydrogen"],
     "embedding": ["gemini-embedding-2"],
 }
 
@@ -206,16 +206,12 @@ def _get_client_for_key(api_key: str) -> genai.Client:
     if client is None:
         client = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(headers={"User-Agent": "aistudio-build"}),
+            http_options=types.HttpOptions(
+                timeout=25000, retry_options=types.HttpRetryOptions(attempts=1)
+            ),
         )
         _client_cache[api_key] = client
     return client
-
-
-def _mask_key(api_key: str) -> str:
-    if len(api_key) <= 4:
-        return "****"
-    return f"...{api_key[-4:]}"
 
 
 def _is_key_auth_error(raw: str) -> bool:
@@ -290,7 +286,7 @@ def _run_with_fallback(
 
                     if _is_key_auth_error(msg):
                         print(
-                            f"[AI Fallback] Clé #{key_idx} ({_mask_key(api_key)}) refusée — passage à la clé suivante."
+                            f"[AI Fallback] Clé #{key_idx} refusée — passage à la clé suivante."
                         )
                         skip_remaining_models_for_key = True
                         break
@@ -306,7 +302,7 @@ def _run_with_fallback(
                         continue
 
                     print(
-                        f"[AI Fallback] Échec {task} ({model_name}, clé #{key_idx} {_mask_key(api_key)}): {msg[:140]}"
+                        f"[AI Fallback] Échec {task} ({model_name}, clé #{key_idx}): {type(err).__name__}"
                     )
 
     assert last_err is not None
@@ -386,7 +382,7 @@ def extract_text_from_pdf_with_gemini(raw_bytes: bytes) -> list[str]:
                 types.Part.from_bytes(data=raw_bytes, mime_type="application/pdf"),
                 (
                     "Extrais le contenu textuel page par page de ce document PDF de cours universitaire. "
-                    "Retourne un tableau JSON de chaînes (une chaîne par page)."
+                    "Retourne un tableau JSON de chaînes (une chaîne par page, y compris une chaîne vide par page blanche)."
                 ),
             ],
             config=types.GenerateContentConfig(
@@ -396,7 +392,7 @@ def extract_text_from_pdf_with_gemini(raw_bytes: bytes) -> list[str]:
         ),
     )
     parsed = json.loads((res.text or '{"pages":[]}').strip())
-    return [str(p).strip() for p in (parsed.get("pages") or []) if str(p).strip()]
+    return [str(p).strip() for p in (parsed.get("pages") or [])]
 
 
 def transcribe_audio_note(raw_bytes: bytes, mime_type: str) -> str:
@@ -453,8 +449,8 @@ def answer_grounded_question(
     )
     parsed = json.loads((res.text or "{}").strip())
     valid_ids = {c["id"] for c in chunks}
-    verified = [cid for cid in (parsed.get("citedChunkIds") or []) if cid in valid_ids]
-    if parsed.get("outOfScope") or not verified:
+    verified = list(dict.fromkeys(cid for cid in (parsed.get("citedChunkIds") or []) if isinstance(cid, str) and cid in valid_ids))
+    if parsed.get("outOfScope") or not verified or not str(parsed.get("answer") or "").strip():
         return {
             "outOfScope": True,
             "answer": "Pas d'information dans vos cours. Aucun passage pertinent n'a été trouvé dans les documents indexés.",
@@ -482,8 +478,11 @@ def generate_course_summary(course_title: str, chunks_text: str) -> dict[str, An
                     properties={
                         "term": types.Schema(type=types.Type.STRING),
                         "definition": types.Schema(type=types.Type.STRING),
+                        "prerequisites": types.Schema(
+                            type=types.Type.ARRAY, items=types.Schema(type=types.Type.STRING)
+                        ),
                     },
-                    required=["term", "definition"],
+                    required=["term", "definition", "prerequisites"],
                 ),
             ),
         },
@@ -497,7 +496,9 @@ def generate_course_summary(course_title: str, chunks_text: str) -> dict[str, An
             config=types.GenerateContentConfig(
                 system_instruction=(
                     "Synthétise ce cours universitaire en français uniquement à partir des extraits fournis. "
-                    "Fournis 4 à 6 points clés précis et 3 à 6 définitions essentielles à retenir."
+                    "Fournis 4 à 6 points clés précis et 3 à 6 définitions essentielles à retenir. "
+                    "Pour chaque définition, indique dans prerequisites les termes exacts des autres "
+                    "définitions nécessaires à sa compréhension. Utilise [] sans prérequis et évite les cycles."
                 ),
                 response_mime_type="application/json",
                 response_schema=schema,
@@ -514,16 +515,14 @@ def generate_course_summary(course_title: str, chunks_text: str) -> dict[str, An
 def generate_quiz(
     course_title: str,
     chunks: list[dict[str, Any]],
-    weak_notions: list[str],
+    allowed_terms: list[str],
     count: int,
 ) -> list[dict[str, Any]]:
-    context = "\n\n".join(
-        f"[{c['chapterLabel']} • p.{c['pageNumber']}]\n{c['textContent']}"
-        for c in chunks[:20]
-    )
+    sources = {f"S{i}": c for i, c in enumerate(chunks[:20], 1)}
+    context = "\n\n".join(f"[{ref}]\n{c['textContent']}" for ref, c in sources.items())
     focus_hint = (
-        f"Priorise en particulier ces notions faibles : {', '.join(weak_notions)}."
-        if weak_notions
+        f"Utilise uniquement ces valeurs exactes pour notionTag et couvre chacune si possible : {', '.join(allowed_terms)}."
+        if allowed_terms
         else "Couvre équitablement les notions clés du chapitre."
     )
     schema = types.Schema(
@@ -541,8 +540,8 @@ def generate_quiz(
                         ),
                         "correctIndex": types.Schema(type=types.Type.INTEGER),
                         "explanation": types.Schema(type=types.Type.STRING),
-                        "notionTag": types.Schema(type=types.Type.STRING),
-                        "sourceLabel": types.Schema(type=types.Type.STRING),
+                        "notionTag": types.Schema(type=types.Type.STRING, enum=allowed_terms or None),
+                        "sourceRef": types.Schema(type=types.Type.STRING, enum=list(sources)),
                     },
                     required=[
                         "prompt",
@@ -550,7 +549,7 @@ def generate_quiz(
                         "correctIndex",
                         "explanation",
                         "notionTag",
-                        "sourceLabel",
+                        "sourceRef",
                     ],
                 ),
             )
@@ -569,8 +568,7 @@ def generate_quiz(
                 system_instruction=(
                     "Crée des QCM universitaires rigoureux en français basés exclusivement sur les extraits fournis. "
                     "Chaque question doit avoir exactement 4 options distinctes, un correctIndex entre 0 et 3, "
-                    "une explication pédagogique courte, un notionTag concis (ex: \"OSPF\", \"Vecteur de distance\"), "
-                    "et un sourceLabel exact (ex: \"Chap. 3 • p.12\")."
+                    "une explication pédagogique courte, un seul notionTag et le sourceRef de l’extrait utilisé."
                 ),
                 response_mime_type="application/json",
                 response_schema=schema,
@@ -581,21 +579,24 @@ def generate_quiz(
     items = []
     for q in parsed.get("questions") or []:
         options = q.get("options") or []
-        if isinstance(options, list) and len(options) == 4:
-            items.append(
-                {
-                    "prompt": str(q.get("prompt") or ""),
-                    "options": [str(o) for o in options],
-                    "correctIndex": min(3, max(0, int(q.get("correctIndex") or 0))),
-                    "explanation": str(q.get("explanation") or ""),
-                    "notionTag": str(q.get("notionTag") or "Notion"),
-                    "sourceLabel": str(q.get("sourceLabel") or course_title),
-                }
-            )
+        source = sources.get(q.get("sourceRef"))
+        tag = str(q.get("notionTag") or "").strip()
+        if not source or not tag or (allowed_terms and tag not in allowed_terms):
+            continue
+        if not isinstance(options, list) or len(options) != 4 or q.get("correctIndex") not in range(4):
+            continue
+        options = [str(o).strip() for o in options]
+        if not all(options) or len(set(options)) != 4 or not q.get("prompt"):
+            continue
+        items.append({
+            "prompt": q["prompt"], "options": options, "correctIndex": q["correctIndex"],
+            "explanation": str(q.get("explanation") or ""), "notionTag": tag,
+            "sourceLabel": f"{source['docName']} · p. {source['pageNumber']}",
+        })
     return items[:count]
 
 
-def generate_flashcards(course_title: str, chunks_text: str) -> list[dict[str, str]]:
+def generate_flashcards(course_title: str, chunks_text: str, terms: list[str]) -> list[dict[str, str]]:
     schema = types.Schema(
         type=types.Type.OBJECT,
         properties={
@@ -605,10 +606,11 @@ def generate_flashcards(course_title: str, chunks_text: str) -> list[dict[str, s
                     type=types.Type.OBJECT,
                     properties={
                         "question": types.Schema(type=types.Type.STRING),
+                        "notionTag": types.Schema(type=types.Type.STRING, enum=terms or None),
                         "answer": types.Schema(type=types.Type.STRING),
                         "sourceLabel": types.Schema(type=types.Type.STRING),
                     },
-                    required=["question", "answer", "sourceLabel"],
+                    required=["question", "answer", "sourceLabel", "notionTag"],
                 ),
             )
         },
@@ -622,7 +624,7 @@ def generate_flashcards(course_title: str, chunks_text: str) -> list[dict[str, s
             config=types.GenerateContentConfig(
                 system_instruction=(
                     'Génère 4 à 6 fiches de révision (question courte au recto, réponse précise au verso, '
-                    'sourceLabel ex: "Chap. 3 • p.12") en français, strictement à partir du contenu fourni.'
+                    'une notionTag par fiche, sourceLabel ex: "Chap. 3 • p.12") en français, strictement à partir du contenu fourni.'
                 ),
                 response_mime_type="application/json",
                 response_schema=schema,

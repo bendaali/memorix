@@ -9,7 +9,8 @@ from typing import Any
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qmodels
 
-from app.gemini_service import GeminiConfigError, embed_text, is_gemini_configured
+from app.chunking import chunk_text_by_pages as chunk_text_by_pages
+from app.gemini_service import embed_text, is_gemini_configured
 
 COLLECTION_NAME = os.getenv("QDRANT_COLLECTION", "memorix_chunks")
 QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
@@ -43,32 +44,6 @@ _STOP_WORDS = {
 }
 
 
-def chunk_text_by_pages(
-    pages: list[str],
-    max_chunk_chars: int = 750,
-    overlap_chars: int = 120,
-) -> list[dict[str, Any]]:
-    chunks: list[dict[str, Any]] = []
-    for idx, raw_page in enumerate(pages):
-        page_number = idx + 1
-        text = re.sub(r"\s+", " ", raw_page).strip()
-        if not text:
-            continue
-        if len(text) <= max_chunk_chars:
-            chunks.append({"pageNumber": page_number, "textContent": text})
-            continue
-        start = 0
-        while start < len(text):
-            end = min(len(text), start + max_chunk_chars)
-            piece = text[start:end].strip()
-            if len(piece) > 30:
-                chunks.append({"pageNumber": page_number, "textContent": piece})
-            if end >= len(text):
-                break
-            start = max(0, end - overlap_chars)
-    return chunks
-
-
 def _normalize_text(value: str) -> str:
     decomposed = unicodedata.normalize("NFD", value.lower())
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
@@ -78,11 +53,11 @@ def lexical_similarity(query: str, text: str) -> float:
     tokens = {
         w
         for w in re.sub(r"[^a-z0-9\s]", " ", _normalize_text(query)).split()
-        if len(w) >= 3 and w not in _STOP_WORDS
+        if (len(w) >= 3 or w in {"ip", "ia", "ml", "os", "l2"}) and w not in _STOP_WORDS
     }
     if not tokens:
         return 0.0
-    norm_text = _normalize_text(text)
+    norm_text = set(re.findall(r"[a-z0-9]+", _normalize_text(text)))
     matches = sum(1 for tok in tokens if tok in norm_text)
     ratio = matches / len(tokens)
     return (0.35 + ratio * 0.55) if ratio > 0 else 0.0
@@ -235,13 +210,13 @@ def rank_chunks_hybrid(
                 cid = str(payload.get("chunk_id") or "")
                 if cid:
                     vector_scores[cid] = float(h.score)
-        except GeminiConfigError:
-            raise
         except Exception as exc:
             print(f"[Qdrant] query fallback to lexical: {exc}")
 
     scored: list[dict[str, Any]] = []
     for chunk in db_chunks:
+        if chunk["userId"] != user_id or (course_id and chunk["courseId"] != course_id):
+            continue
         v_score = vector_scores.get(chunk["id"], 0.0)
         l_score = lexical_similarity(query, chunk["textContent"])
         score = min(0.99, v_score * 0.8 + l_score * 0.25) if v_score > 0 else l_score

@@ -43,3 +43,14 @@ coverage/
 *.log
 .env*
 !.env.example
+
+.venv/
+.pytest_cache/
+tmp/
+output/
+*.apk
+*.aab
+Memorix-Submission.zip
+mobile/.expo/
+mobile/android/
+mobile/ios/

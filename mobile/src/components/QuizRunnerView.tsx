@@ -53,6 +53,7 @@ export function QuizRunnerView({
   const [selectedOption, setSelectedOption] = useState<number | null>(null);
   const [validated, setValidated] = useState(false);
   const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [localOnly, setLocalOnly] = useState(offline);
   const [submitting, setSubmitting] = useState(false);
   const [streak, setStreak] = useState(0);
   const [completedQuiz, setCompletedQuiz] = useState<QuizSession | null>(
@@ -215,6 +216,7 @@ export function QuizRunnerView({
           setCompletedQuiz(res.quiz);
           onCompleted(res.quiz);
         } catch {
+          setLocalOnly(true);
           const localDone = buildLocalCompletion();
           setCompletedQuiz(localDone);
           onCompleted(localDone);
@@ -294,7 +296,7 @@ export function QuizRunnerView({
                   : 'Notions à consolider'}
             </Text>
             <Text style={[styles.metaSmall, { color: theme.textMuted }]}>
-              {completedQuiz.courseTitle} · maîtrise mise à jour
+              {completedQuiz.courseTitle} · {localOnly || offline ? 'entraînement local, progression non enregistrée' : 'maîtrise mise à jour'}
             </Text>
           </Animated.View>
         </View>

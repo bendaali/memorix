@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import os
 import time
+from uuid import uuid4
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
@@ -28,6 +29,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.chunking import chunk_order, course_text, page_texts
 from app.auth import get_current_user, hash_password, sign_token, verify_password
 from app.db import (
     SessionLocal,
@@ -48,17 +50,17 @@ from app.db import (
 from app.gemini_service import (
     GeminiConfigError,
     answer_grounded_question,
-    assert_gemini_configured,
     extract_text_from_image,
     extract_text_from_pdf_with_gemini,
     generate_course_summary,
     generate_flashcards,
     generate_quiz,
-    generate_recommendations,
     get_ai_config_summary,
     is_gemini_configured,
     transcribe_audio_note,
 )
+from app.knowledge import apply_answers, course_nodes, find_node, recommend, sync_graph
+from app.practice import practice_questions
 from app.models import (
     Course,
     Document,
@@ -196,6 +198,7 @@ class QuizGenerateBody(BaseModel):
     courseId: str
     weakNotions: list[str] = Field(default_factory=list)
     count: int = 5
+    replayId: str | None = None
 
 
 class QuizSubmitBody(BaseModel):
@@ -227,8 +230,7 @@ def _extract_pdf_pages_pymupdf(raw_bytes: bytes) -> list[str]:
     with pymupdf.open(stream=raw_bytes, filetype="pdf") as pdf:
         for page in pdf:
             txt = (page.get_text("text") or "").strip()
-            if txt:
-                pages.append(txt)
+            pages.append(txt)
     return pages
 
 
@@ -244,9 +246,10 @@ def _run_async_ingestion(
     try:
         doc = db.get(Document, doc_id)
         course = db.get(Course, course_id)
-        if not doc or not course or doc.user_id != user_id:
+        if not doc or not course or doc.user_id != user_id or course.user_id != user_id or doc.course_id != course.id:
             return
 
+        all_text = ""
         doc.indexing_status = "EN_COURS"
         doc.error_message = None
         db.commit()
@@ -313,7 +316,7 @@ def _run_async_ingestion(
         chunk_records: list[DocumentChunk] = []
         serialized_for_qdrant: list[dict[str, Any]] = []
         for idx, c in enumerate(raw_chunks):
-            cid = f"chunk-{doc.id}-{idx}-{ts}"
+            cid = f"chunk-{doc.id}-{idx:08d}-{ts}"
             rec = DocumentChunk(
                 id=cid,
                 document_id=doc.id,
@@ -340,62 +343,65 @@ def _run_async_ingestion(
             except Exception as exc:
                 print(f"[Ingest] Qdrant vector upsert skipped: {exc}")
 
+        # Build the graph before reporting success to the mobile polling loop.
         steps = dict(doc.steps_completed_json or {})
         steps["indexed"] = True
+        steps["vectorized"] = all(c.has_qdrant_vector for c in chunk_records)
         doc.steps_completed_json = steps
-        doc.indexing_status = "INDEXE"
+        sync_graph(db, course)
         db.commit()
 
-        # Auto-refresh course summary and flashcards
-        all_chunks = db.scalars(
-            select(DocumentChunk).where(
-                DocumentChunk.course_id == course_id,
-                DocumentChunk.user_id == user_id,
-            )
-        ).all()
-        all_text = "\n\n".join(c.text_content for c in all_chunks)
-
-        if all_text and is_gemini_configured():
-            try:
+        # Never hold a course row lock while waiting on a remote model.
+        try:
+            all_chunks = db.scalars(select(DocumentChunk).where(
+                DocumentChunk.course_id == course_id, DocumentChunk.user_id == user_id
+            )).all()
+            all_text = course_text(all_chunks)
+            source_ids = {c.document_id for c in all_chunks}
+            if all_text and is_gemini_configured():
                 summary = generate_course_summary(course.title, all_text)
-                indexed_doc_count = (
-                    db.query(Document)
-                    .filter(
-                        Document.course_id == course_id,
-                        Document.indexing_status == "INDEXE",
-                    )
-                    .count()
-                )
-                course.summary_json = {
-                    "keyPoints": summary["keyPoints"],
-                    "definitions": summary["definitions"],
-                    "sourceDocCount": indexed_doc_count,
-                    "updatedAt": datetime.now(timezone.utc).isoformat(),
-                }
-
-                existing_cards = (
-                    db.query(Flashcard).filter(Flashcard.course_id == course_id).count()
-                )
-                if existing_cards == 0:
-                    cards = generate_flashcards(course.title, all_text)
-                    fc_ts = int(time.time() * 1000)
-                    for idx, card in enumerate(cards):
-                        db.add(
-                            Flashcard(
-                                id=f"fc-{course_id}-{fc_ts}-{idx}",
-                                course_id=course_id,
-                                course_title=course.title,
-                                notion_id=f"notion-{subject_id}",
-                                question=card["question"],
-                                answer=card["answer"],
-                                source_label=card["sourceLabel"],
-                                confidence="a_revoir",
-                            )
-                        )
+                db.refresh(course, with_for_update=True)
+                current_ids = set(db.scalars(select(DocumentChunk.document_id).where(
+                    DocumentChunk.course_id == course_id
+                )))
+                if source_ids == current_ids:
+                    course.summary_json = {
+                        **summary, "sourceDocCount": len(source_ids),
+                        "updatedAt": datetime.now(timezone.utc).isoformat(),
+                    }
+                    sync_graph(db, course)
                 db.commit()
-            except Exception as exc:
-                print(f"[Ingest] Post-index summary skipped: {exc}")
+        except Exception as exc:
+            db.rollback()
+            print(f"[Ingest] Optional summary unavailable: {type(exc).__name__}")
+
+        try:
+            nodes = course_nodes(db, course_id)
+            existing = db.scalar(select(Flashcard.id).where(Flashcard.course_id == course_id))
+            if nodes and not existing and all_text and is_gemini_configured():
+                cards = generate_flashcards(course.title, all_text, [n.label for n in nodes][:60])
+                for card in cards:
+                    node = find_node(nodes, card.get("notionTag", ""))
+                    if not node or not card.get("question") or not card.get("answer"):
+                        continue
+                    db.add(Flashcard(
+                        id=f"fc-{uuid4().hex}", course_id=course_id, course_title=course.title,
+                        notion_id=node.id, question=card["question"], answer=card["answer"],
+                        source_label=(node.seen_in_json or [course.chapter_label])[0][:120],
+                        confidence="a_revoir",
+                    ))
+                db.commit()
+        except Exception as exc:
+            db.rollback()
+            print(f"[Ingest] Optional flashcards unavailable: {type(exc).__name__}")
+
+        doc = db.get(Document, doc_id)
+        if doc:
+            doc.indexing_status = "INDEXE"
+            db.commit()
+        _pending_uploads.pop(doc_id, None)
     except Exception as exc:
+        db.rollback()
         doc = db.get(Document, doc_id)
         if doc:
             doc.indexing_status = "ERREUR"
@@ -528,7 +534,7 @@ def get_dashboard(user: User = Depends(get_current_user), db: Session = Depends(
             select(MasteryNode).where(
                 MasteryNode.subject_id.in_(subject_ids),
                 MasteryNode.level != "maitrise",
-            )
+            ).order_by(MasteryNode.mastery_percent, MasteryNode.label)
         ).all()
         if subject_ids
         else []
@@ -558,11 +564,13 @@ def get_dashboard(user: User = Depends(get_current_user), db: Session = Depends(
     )
 
     all_courses = [c for s in subjects for c in s["courses"]]
-    first_course = all_courses[0] if all_courses else None
+    first_course = next((c for c in all_courses if weak_notions and c["id"] == weak_notions[0]["courseId"]),
+                        next((c for c in all_courses if any(d["indexingStatus"] == "INDEXE" for d in c["documents"])), None))
+    focus = [n["label"] for n in weak_notions if first_course and n["courseId"] == first_course["id"]][:2]
     next_revision = None
     if first_course:
         subtitle = (
-            f"Quiz ciblé de 5 questions sur vos notions faibles ({', '.join(n['label'] for n in weak_notions[:2])})"
+            f"Quiz ciblé sur vos notions faibles ({', '.join(focus)})"
             if weak_notions
             else f"Révision active sur {first_course['chapterLabel']}"
         )
@@ -589,10 +597,8 @@ def get_progression(
 ):
     subjects_orm = db.scalars(select(Subject).where(Subject.user_id == user.id)).all()
     subject_ids = [s.id for s in subjects_orm]
-    course_ids = [
-        c.id
-        for c in db.scalars(select(Course).where(Course.user_id == user.id)).all()
-    ]
+    course_titles = dict(db.execute(select(Course.id, Course.title).where(Course.user_id == user.id)).all())
+    course_ids = list(course_titles)
 
     evo_orm = db.scalars(
         select(MasteryEvolution)
@@ -609,13 +615,13 @@ def get_progression(
 
     nodes_orm = (
         db.scalars(
-            select(MasteryNode).where(MasteryNode.subject_id.in_(subject_ids))
+            select(MasteryNode).where(MasteryNode.subject_id.in_(subject_ids)).order_by(MasteryNode.course_id, MasteryNode.tier, MasteryNode.label)
         ).all()
         if subject_ids
         else []
     )
     graph_nodes = [serialize_mastery_node(n) for n in nodes_orm]
-    weak_notions = [n for n in graph_nodes if n["level"] != "maitrise"]
+    weak_notions = sorted((n for n in graph_nodes if n["level"] != "maitrise"), key=lambda n: n["masteryPercent"])
 
     recs_orm = (
         db.scalars(
@@ -644,6 +650,7 @@ def get_progression(
         "weakNotions": weak_notions,
         "recommendations": recommendations,
         "graphNodes": graph_nodes,
+        "courseTitles": course_titles,
     }
 
 
@@ -803,7 +810,7 @@ def summarize_course(
         )
 
     try:
-        text = "\n\n".join(c.text_content for c in chunks)
+        text = course_text(chunks)
         summary = generate_course_summary(course.title, text)
         indexed_count = (
             db.query(Document)
@@ -818,6 +825,7 @@ def summarize_course(
             "sourceDocCount": indexed_count,
             "updatedAt": datetime.now(timezone.utc).isoformat(),
         }
+        sync_graph(db, course)
         db.commit()
         return {"summary": course.summary_json}
     except GeminiConfigError:
@@ -846,7 +854,8 @@ def _enqueue_document_ingestion(
             status_code=413, detail="Fichier trop volumineux (max 20 Mo)."
         )
 
-    doc_id = f"doc-{int(time.time() * 1000)}"
+    resolved_name = resolved_name[:255]
+    doc_id = f"doc-{uuid4().hex}"
     doc = Document(
         id=doc_id,
         course_id=course.id,
@@ -891,8 +900,10 @@ def _decode_base64_payload(raw_b64: str) -> bytes:
     cleaned = raw_b64.strip()
     if "," in cleaned and cleaned.lower().startswith("data:"):
         cleaned = cleaned.split(",", 1)[1]
+    if len(cleaned) > 4 * ((MAX_UPLOAD_BYTES + 2) // 3):
+        raise HTTPException(status_code=413, detail="Fichier trop volumineux (max 20 Mo).")
     try:
-        return base64.b64decode(cleaned, validate=False)
+        return base64.b64decode(cleaned, validate=True)
     except Exception as exc:
         raise HTTPException(
             status_code=400, detail="Contenu de fichier encodé invalide."
@@ -923,7 +934,7 @@ async def upload_document(
     resolved_name = os.path.basename((filename or "").strip()) or "document_cours.pdf"
 
     if file is not None:
-        raw_bytes = await file.read()
+        raw_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
         mime_type = file.content_type or "application/octet-stream"
         if file.filename:
             resolved_name = os.path.basename(file.filename)
@@ -1022,7 +1033,7 @@ def retry_document(
     if not course:
         raise HTTPException(status_code=404, detail="Cours introuvable.")
     raw = _pending_uploads.get(doc.id)
-    if not raw:
+    if doc.indexing_status != "ERREUR" or not raw:
         raise HTTPException(
             status_code=400,
             detail="Le fichier brut n’est plus en mémoire. Veuillez le réimporter.",
@@ -1063,17 +1074,7 @@ def document_content(
         .order_by(DocumentChunk.page_number.asc(), DocumentChunk.id.asc())
     ).all()
 
-    pages_map: dict[int, list[str]] = {}
-    for ch in chunks:
-        pages_map.setdefault(ch.page_number, []).append(ch.text_content.strip())
-
-    pages = [
-        {
-            "pageNumber": page_num,
-            "text": "\n\n".join(part for part in parts if part),
-        }
-        for page_num, parts in sorted(pages_map.items())
-    ]
+    pages = [{"pageNumber": c.page_number, "text": text} for c, text in page_texts(chunks)]
     full_text = "\n\n".join(
         f"--- Page {p['pageNumber']} ---\n{p['text']}" if len(pages) > 1 else p["text"]
         for p in pages
@@ -1102,18 +1103,14 @@ def delete_document(
     db.flush()
 
     course = db.get(Course, course_id)
-    if course and isinstance(course.summary_json, dict):
-        remaining_indexed = (
-            db.query(Document)
-            .filter(
-                Document.course_id == course_id,
-                Document.indexing_status == "INDEXE",
-            )
-            .count()
-        )
-        updated_summary = dict(course.summary_json)
-        updated_summary["sourceDocCount"] = remaining_indexed
-        course.summary_json = updated_summary
+    if course and doc.chunk_count:
+        # The previous synthesis may quote passages that have just been removed.
+        course.summary_json = None
+        remaining_nodes = sync_graph(db, course, prune=True)
+        db.execute(delete(Flashcard).where(
+            Flashcard.course_id == course_id, Flashcard.notion_id.not_in([n.id for n in remaining_nodes])
+        ))
+        db.execute(delete(Recommendation).where(Recommendation.course_id == course_id))
 
     db.commit()
     return {"deleted": True, "documentId": doc_id}
@@ -1177,6 +1174,8 @@ def rag_ask(
 
     stmt = select(DocumentChunk).where(DocumentChunk.user_id == user.id)
     if body.courseId:
+        if not db.scalar(select(Course.id).where(Course.id == body.courseId, Course.user_id == user.id)):
+            raise HTTPException(status_code=404, detail="Cours introuvable.")
         stmt = stmt.where(DocumentChunk.course_id == body.courseId)
     scoped_orm = db.scalars(stmt).all()
 
@@ -1192,7 +1191,7 @@ def rag_ask(
 
     if not scoped_orm:
         empty_session = RagSession(
-            id=f"rag-{int(time.time() * 1000)}",
+            id=f"rag-{uuid4().hex}",
             user_id=user.id,
             course_id=body.courseId,
             course_title=course_title,
@@ -1206,21 +1205,17 @@ def rag_ask(
         db.commit()
         return {"session": serialize_rag_session(empty_session)}
 
-    assert_gemini_configured()
-
     # Lazily sync any unindexed chunks (e.g. seeded chunks) into Qdrant
     missing_orm = [c for c in scoped_orm if not c.has_qdrant_vector]
-    if missing_orm:
+    if missing_orm and is_gemini_configured():
         try:
             synced = set(upsert_chunks_to_qdrant([serialize_chunk(c) for c in missing_orm]))
             for c in missing_orm:
                 if c.id in synced:
                     c.has_qdrant_vector = True
             db.commit()
-        except GeminiConfigError:
-            raise
         except Exception as exc:
-            print(f"[RAG] Qdrant lazy sync warning: {exc}")
+            print(f"[RAG] Qdrant lazy sync warning: {type(exc).__name__}")
 
     scoped_dicts = [serialize_chunk(c) for c in scoped_orm]
     top_k = rank_chunks_hybrid(
@@ -1235,7 +1230,7 @@ def rag_ask(
 
     if score_max < RAG_SIMILARITY_THRESHOLD:
         guarded = RagSession(
-            id=f"rag-{int(time.time() * 1000)}",
+            id=f"rag-{uuid4().hex}",
             user_id=user.id,
             course_id=body.courseId,
             course_title=course_title,
@@ -1249,17 +1244,23 @@ def rag_ask(
         db.commit()
         return {"session": serialize_rag_session(guarded)}
 
-    try:
-        rag_result = answer_grounded_question(question, top_k)
-    except GeminiConfigError:
-        raise
-    except Exception as exc:
-        raise HTTPException(
-            status_code=502,
-            detail=str(exc) or "Erreur lors de l'interrogation de l'assistant RAG.",
-        )
+    rag_result = None
+    if is_gemini_configured():
+        try:
+            rag_result = answer_grounded_question(question, top_k)
+        except Exception as exc:
+            print(f"[RAG] Local retrieval fallback: {type(exc).__name__}")
+    if rag_result is None:
+        hits = [c for c in top_k if c["score"] >= RAG_SIMILARITY_THRESHOLD][:2]
+        rag_result = {
+            "answer": "Extraits correspondants (recherche locale)\n\n" + "\n\n".join(c["textContent"] for c in hits),
+            "outOfScope": False,
+            "citedChunkIds": [c["id"] for c in hits],
+        }
 
     top_map = {c["id"]: c for c in top_k}
+    ordered = sorted(scoped_orm, key=chunk_order)
+    neighbors = {c.id: idx for idx, c in enumerate(ordered)}
     citations: list[dict[str, Any]] = []
     if not rag_result["outOfScope"]:
         for cid in rag_result["citedChunkIds"]:
@@ -1267,6 +1268,9 @@ def rag_ask(
             if not chunk:
                 continue
             doc = db.get(Document, chunk["documentId"])
+            idx = neighbors[cid]
+            before = ordered[idx - 1] if idx > 0 else None
+            after = ordered[idx + 1] if idx + 1 < len(ordered) else None
             citations.append(
                 {
                     "chunkId": chunk["id"],
@@ -1277,14 +1281,14 @@ def rag_ask(
                     "pageNumber": chunk["pageNumber"],
                     "totalPages": doc.page_count if doc else chunk["pageNumber"],
                     "excerpt": chunk["textContent"],
-                    "contextBefore": "Contexte précédent du document indexé pour vérification immédiate.",
-                    "contextAfter": "Suite du passage dans le support de cours importé.",
+                    "contextBefore": before.text_content[-300:] if before and before.document_id == chunk["documentId"] else "",
+                    "contextAfter": after.text_content[:300] if after and after.document_id == chunk["documentId"] else "",
                     "score": round(float(chunk["score"]), 2),
                 }
             )
 
     session = RagSession(
-        id=f"rag-{int(time.time() * 1000)}",
+        id=f"rag-{uuid4().hex}",
         user_id=user.id,
         course_id=body.courseId,
         course_title=course_title,
@@ -1411,7 +1415,7 @@ def semantic_search(
 
     if type in ("all", "notions") and subject_ids:
         nodes = db.scalars(
-            select(MasteryNode).where(MasteryNode.subject_id.in_(subject_ids))
+            select(MasteryNode).where(MasteryNode.subject_id.in_(subject_ids)).order_by(MasteryNode.course_id, MasteryNode.tier, MasteryNode.label)
         ).all()
         matched_n = [
             n
@@ -1439,122 +1443,11 @@ def semantic_search(
 
 
 # ---------------- QUIZ GENERATION & SUBMISSION ----------------
-def _build_cached_quiz_fallback(
-    *,
-    db: Session,
-    user: User,
-    course: Course,
-    subj: Subject | None,
-    q_count: int,
-) -> Quiz | None:
-    # 1. Prefer the most recent cached quiz for the exact same course
-    cached = db.scalar(
-        select(Quiz)
-        .where(Quiz.user_id == user.id, Quiz.course_id == course.id)
-        .order_by(Quiz.taken_at.desc())
-        .limit(1)
-    )
-    # 2. Otherwise fall back to the user's most recent cached quiz from any course
-    if not cached or not (cached.questions_json or []):
-        cached = db.scalar(
-            select(Quiz)
-            .where(Quiz.user_id == user.id)
-            .order_by(Quiz.taken_at.desc())
-            .limit(1)
-        )
-
-    ts = int(time.time() * 1000)
-
-    if cached and (cached.questions_json or []):
-        cloned_questions = [
-            {
-                **q,
-                "id": f"q-{ts}-{idx}",
-            }
-            for idx, q in enumerate((cached.questions_json or [])[:q_count])
-        ]
-        replay = Quiz(
-            id=f"quiz-{ts}",
-            user_id=user.id,
-            course_id=cached.course_id,
-            course_title=cached.course_title,
-            subject_id=cached.subject_id,
-            subject_name=cached.subject_name,
-            questions_json=cloned_questions,
-            score_obtained=None,
-            weak_notions_json=[],
-            corrections_json=[],
-            recommendations_json=[],
-        )
-        db.add(replay)
-        db.commit()
-        return replay
-
-    # 3. Last resort if DB has no previous quiz yet: build QCM from stored flashcards
-    user_course_ids = [
-        c.id
-        for c in db.scalars(select(Course).where(Course.user_id == user.id)).all()
-    ]
-    course_cards = db.scalars(
-        select(Flashcard).where(Flashcard.course_id == course.id)
-    ).all()
-    all_cards = (
-        db.scalars(
-            select(Flashcard).where(Flashcard.course_id.in_(user_course_ids))
-        ).all()
-        if user_course_ids
-        else []
-    )
-    source_cards = course_cards if len(course_cards) >= 2 else all_cards
-    if not source_cards:
-        return None
-
-    pool_answers = [c.answer.strip() for c in all_cards if c.answer and c.answer.strip()]
-    fallback_distractors = [
-        "Aucune de ces propositions ne correspond au cours.",
-        "Une propriété réservée uniquement à la couche physique.",
-        "Un mécanisme statique indépendant des paramètres du cours.",
-    ]
-
-    questions: list[dict[str, Any]] = []
-    for idx, card in enumerate(source_cards[:q_count]):
-        correct_ans = card.answer.strip()
-        distractors = [a for a in pool_answers if a != correct_ans]
-        while len(distractors) < 3:
-            distractors.append(fallback_distractors[len(distractors) % len(fallback_distractors)])
-        options = [correct_ans, distractors[0], distractors[1], distractors[2]]
-        # Rotate correct option position deterministically so it isn't always index 0
-        shift = idx % 4
-        rotated = options[-shift:] + options[:-shift] if shift else options
-        correct_idx = rotated.index(correct_ans)
-        questions.append(
-            {
-                "id": f"q-{ts}-{idx}",
-                "prompt": card.question,
-                "options": rotated,
-                "correctIndex": correct_idx,
-                "explanation": f"D'après votre cours : {correct_ans}",
-                "sourceLabel": card.source_label or course.chapter_label,
-                "notionTag": course.title,
-            }
-        )
-
-    fallback_quiz = Quiz(
-        id=f"quiz-{ts}",
-        user_id=user.id,
-        course_id=course.id,
-        course_title=course.title,
-        subject_id=course.subject_id,
-        subject_name=subj.name if subj else "Cours",
-        questions_json=questions,
-        score_obtained=None,
-        weak_notions_json=[],
-        corrections_json=[],
-        recommendations_json=[],
-    )
-    db.add(fallback_quiz)
-    db.commit()
-    return fallback_quiz
+def validate_quiz_nodes(questions: list[dict], nodes: list[MasteryNode]) -> None:
+    # Keep history readable without recreating concepts after source deletion.
+    ids = {n.id for n in nodes}
+    if any(q.get("nodeId") and q["nodeId"] not in ids for q in questions):
+        raise HTTPException(status_code=409, detail="Une notion a été supprimée. Générez un nouveau quiz.")
 
 
 @app.post("/api/quiz/generate", status_code=201)
@@ -1582,50 +1475,48 @@ def quiz_generate(
         )
 
     q_count = min(10, max(3, int(body.count or 5)))
-    try:
-        generated = generate_quiz(
-            course.title,
-            [serialize_chunk(c) for c in chunks_orm],
-            body.weakNotions,
-            q_count,
-        )
-        if not generated:
-            raise RuntimeError("Aucune question QCM générée.")
+    questions = []
+    if body.replayId:
+        original = db.get(Quiz, body.replayId)
+        if not original or original.user_id != user.id or original.course_id != course.id:
+            raise HTTPException(status_code=404, detail="Quiz introuvable.")
+        if not original.questions_json:
+            raise HTTPException(status_code=422, detail="Ce quiz est vide.")
+        questions = original.questions_json
+    elif body.weakNotions:
+        # Direct selection must always test this exact concept.
+        questions = practice_questions(db, course, body.weakNotions, q_count)
+        if not questions:
+            raise HTTPException(status_code=422, detail="Aucune notion correspondante dans ce cours.")
+    if not questions and is_gemini_configured():
+        try:
+            terms = [n.label for n in course_nodes(db, course.id)][:60]
+            questions = generate_quiz(
+                course.title, [serialize_chunk(c) for c in sorted(chunks_orm, key=chunk_order)],
+                terms, q_count,
+            )
+        except Exception as exc:
+            print(f"[Quiz] Using course practice ({type(exc).__name__})")
+    if not questions:
+        questions = practice_questions(db, course, body.weakNotions, q_count)
+    if not questions:
+        raise HTTPException(status_code=422, detail="Aucune question disponible pour cette sélection.")
 
-        ts = int(time.time() * 1000)
-        quiz = Quiz(
-            id=f"quiz-{ts}",
-            user_id=user.id,
-            course_id=course.id,
-            course_title=course.title,
-            subject_id=course.subject_id,
-            subject_name=subj.name if subj else "Cours",
-            questions_json=[
-                {**g, "id": f"q-{ts}-{idx}"} for idx, g in enumerate(generated)
-            ],
-            score_obtained=None,
-            weak_notions_json=[],
-            corrections_json=[],
-            recommendations_json=[],
-        )
-        db.add(quiz)
-        db.commit()
-        return {"quiz": serialize_quiz(quiz)}
-    except Exception as exc:
-        print(f"[Quiz] LLM unavailable ({exc}); serving cached quiz fallback.")
-        fallback = _build_cached_quiz_fallback(
-            db=db,
-            user=user,
-            course=course,
-            subj=subj,
-            q_count=q_count,
-        )
-        if fallback:
-            return {"quiz": serialize_quiz(fallback)}
-        raise HTTPException(
-            status_code=503,
-            detail="Aucun quiz en cache disponible pour ce cours pour le moment.",
-        )
+    nodes = course_nodes(db, course.id)
+    validate_quiz_nodes(questions, nodes)
+    uid = uuid4().hex
+    bound_questions = []
+    for idx, q in enumerate(questions):
+        node = find_node(nodes, q["notionTag"])
+        bound_questions.append({**q, "id": f"q-{uid}-{idx}", "nodeId": node.id if node else None})
+    quiz = Quiz(
+        id=f"quiz-{uid}", user_id=user.id, course_id=course.id, course_title=course.title,
+        subject_id=course.subject_id, subject_name=subj.name if subj else "Cours",
+        questions_json=bound_questions,
+    )
+    db.add(quiz)
+    db.commit()
+    return {"quiz": serialize_quiz(quiz)}
 
 
 @app.post("/api/quiz/{quiz_id}/submit")
@@ -1635,12 +1526,16 @@ def quiz_submit(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    quiz = db.get(Quiz, quiz_id)
-    if not quiz or quiz.user_id != user.id:
+    quiz = db.scalar(select(Quiz).where(Quiz.id == quiz_id, Quiz.user_id == user.id).with_for_update())
+    if not quiz:
         raise HTTPException(status_code=404, detail="Quiz introuvable.")
 
+    if quiz.score_obtained is not None:
+        return {"quiz": serialize_quiz(quiz)}
+    db.refresh(user, with_for_update=True)
+    course = db.get(Course, quiz.course_id, with_for_update=True)
+    validate_quiz_nodes(quiz.questions_json, course_nodes(db, course.id))
     correct_count = 0
-    weak_set: set[str] = set()
     corrections: list[dict[str, Any]] = []
 
     for q in quiz.questions_json or []:
@@ -1649,8 +1544,6 @@ def quiz_submit(
         is_correct = selected_index == q["correctIndex"]
         if is_correct:
             correct_count += 1
-        elif q.get("notionTag"):
-            weak_set.add(str(q["notionTag"]))
         corrections.append(
             {
                 "questionId": qid,
@@ -1667,72 +1560,23 @@ def quiz_submit(
     total_q = max(1, len(quiz.questions_json or []))
     score_percent = round((correct_count / total_q) * 100)
     quiz.score_obtained = correct_count
-    quiz.weak_notions_json = list(weak_set)
+    missed = apply_answers(db, course, corrections)
+    quiz.weak_notions_json = sorted({c["notionTag"] for c in corrections if not c["isCorrect"]})
     quiz.corrections_json = corrections
 
     subject = db.get(Subject, quiz.subject_id)
     if subject and subject.user_id == user.id:
         subject.mastery_rate = round(subject.mastery_rate * 0.65 + score_percent * 0.35)
 
-    nodes = db.scalars(
-        select(MasteryNode).where(MasteryNode.subject_id == quiz.subject_id)
-    ).all()
-    for node in nodes:
-        missed = any(
-            not c["isCorrect"]
-            and (
-                node.label.lower() in c["notionTag"].lower()
-                or c["notionTag"].lower() in node.full_title.lower()
-            )
-            for c in corrections
-        )
-        hit = any(
-            c["isCorrect"]
-            and (
-                node.label.lower() in c["notionTag"].lower()
-                or c["notionTag"].lower() in node.full_title.lower()
-            )
-            for c in corrections
-        )
-        if missed:
-            node.mastery_percent = max(25, node.mastery_percent - 12)
-        elif hit:
-            node.mastery_percent = min(98, node.mastery_percent + 8)
-        node.level = (
-            "maitrise"
-            if node.mastery_percent >= 80
-            else ("moyen" if node.mastery_percent >= 55 else "faible")
-        )
-
-    recs: list[dict[str, str]] = []
-    if quiz.weak_notions_json and is_gemini_configured():
-        try:
-            recs = generate_recommendations(
-                quiz.weak_notions_json, quiz.course_id, quiz.course_title
-            )
-            if recs:
-                db.execute(
-                    delete(Recommendation).where(
-                        Recommendation.course_id == quiz.course_id
-                    )
-                )
-                for r in recs[:8]:
-                    db.add(
-                        Recommendation(
-                            id=r["id"],
-                            course_id=r["courseId"],
-                            priority=r["priority"],
-                            notion_name=r["notionName"],
-                            source_label=r["sourceLabel"],
-                            reason=r["reason"],
-                        )
-                    )
-        except Exception as exc:
-            print(f"[Quiz] Recommendations fallback: {exc}")
-
-    quiz.recommendations_json = recs
-    db.commit()
-    recalculate_mastery(db, user.id)
+    quiz.recommendations_json = recommend(missed)
+    db.flush()
+    db.execute(delete(Recommendation).where(Recommendation.course_id == course.id))
+    for r in reversed(recommend([n for n in course_nodes(db, course.id) if n.level != "maitrise"])):
+        db.add(Recommendation(
+            id=r["id"], course_id=course.id, priority=r["priority"], notion_name=r["notionName"],
+            source_label=r["sourceLabel"], reason=r["reason"],
+        ))
+    recalculate_mastery(db, user.id, record_quiz=True)
     return {"quiz": serialize_quiz(quiz)}
 
 

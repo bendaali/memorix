@@ -172,7 +172,7 @@ export function AssistantView({
   };
 
   const safeSessions = sessions.filter((s): s is RagSession =>
-    Boolean(s && s.id)
+    Boolean(s && s.id && (!selectedCourseId || s.courseId === selectedCourseId))
   );
   const filteredHistory = safeSessions.filter((s) => {
     if (!historySearch.trim()) return true;

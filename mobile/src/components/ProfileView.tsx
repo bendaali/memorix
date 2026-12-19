@@ -231,7 +231,7 @@ export function ProfileView({
             Aujourd&apos;hui à {user.reminders.time}
           </Text>
           <Text style={[styles.metaSmall, { color: theme.textSecondary }]}>
-            Quiz ciblé de 5 questions sur vos notions faibles
+            Quiz ciblé sur vos notions faibles
           </Text>
           <View
             style={[

@@ -22,8 +22,12 @@
       },
       "permissions": [
         "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO"
-      ]
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+      ],
+      "package": "com.supcom.memorix"
     },
     "plugins": [
       "expo-secure-store",
@@ -40,7 +44,13 @@
           "microphonePermission": "Memorix utilise le microphone pour enregistrer vos notes vocales.",
           "recordAudioAndroid": true
         }
-      ]
-    ]
+      ],
+      "expo-asset"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "96559702-2233-436c-a846-41c5528d86db"
+      }
+    }
   }
 }

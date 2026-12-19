@@ -166,7 +166,7 @@ export function DashboardView({
             <Text style={styles.heroLabel}>Maîtrise globale</Text>
             <Text style={styles.heroScore}>{user.globalMastery}%</Text>
             <Text style={styles.heroMeta}>
-              {user.coursesCount} cours · {user.quizzesCount} quiz complétés
+              {user.coursesCount} cours · {user.quizzesCount} quiz complété{user.quizzesCount > 1 ? 's' : ''}
             </Text>
           </View>
           <View style={styles.heroRight}>
