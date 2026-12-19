@@ -10,7 +10,7 @@ if not apk.exists():
     apk = root / apk.name
 archive = out / "Memorix-Submission.zip"
 patterns = """
-README.md DEMO.md .env.example .gitignore docker-compose.yml
+README.md .env.example .gitignore docker-compose.yml
 scripts/build-demo.ps1 scripts/package.py
 backend/Dockerfile backend/requirements.txt backend/ai_config.json
 backend/app/*.py backend/tests/*.py

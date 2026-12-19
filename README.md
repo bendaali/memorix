@@ -2,7 +2,7 @@
 
 Memorix est une application de révision sur Android et dans le navigateur. À partir d’un support de cours, elle identifie les notions, relie leurs prérequis et propose des quiz ciblés. Chaque notion affiche sa définition, ses sources et son niveau de maîtrise.
 
-**[Guide de soutenance en 3 minutes](DEMO.md)** · [Installation Android](#android) · [Tests](#tests)
+**[Démarrage rapide](#démarrage-rapide)** · [Installation Android](#android) · [Tests](#tests)
 
 ## Démarrage rapide
 
@@ -39,7 +39,7 @@ Ouvrir **[http://localhost:8081](http://localhost:8081)** et cliquer sur **Se co
 3. Lancer **Quiz ciblé** et choisir la réponse mentionnant les poids non négatifs.
 4. Sélectionner **Valider → Voir mon résultat → Voir mes recommandations**, puis revenir au graphe.
 
-Sur une base neuve, Dijkstra passe de **50 % à 58 %**. Bellman-Ford et les autres notions gardent leur score. Le [guide de soutenance](DEMO.md) propose aussi un exemple de cours à importer pour construire son propre graphe.
+Sur une base neuve, Dijkstra passe de **50 % à 58 %**. Bellman-Ford et les autres notions gardent leur score.
 
 ## Fonctionnalités
 
@@ -140,6 +140,6 @@ Le client [Expo et React Native](mobile/) utilise une [API FastAPI](backend/app/
 | [Graphe](backend/app/knowledge.py) et [quiz](backend/app/practice.py) | Extraction des notions, calcul des prérequis et suivi de la maîtrise |
 | [Visualisation](mobile/src/components/KnowledgeGraph.tsx) | Navigation entre les notions, les sources et les quiz |
 
-La version évaluée utilise `mobile/`, `backend/` et `docker-compose.yml`. Les anciens prototypes du dépôt sont exclus de l’archive. Le [guide de soutenance](DEMO.md) détaille les règles de calcul et les limites de la version présentée.
+La version évaluée utilise `mobile/`, `backend/` et `docker-compose.yml`. Les anciens prototypes du dépôt sont exclus de l’archive.
 
 Pour reproduire l’archive avec Python 3.10 ou supérieur, placer l’APK dans `output/` ou à la racine, puis exécuter `python scripts/package.py`. Le script produit `output/Memorix-Submission.zip` et `output/SHA256SUMS.txt` en excluant les secrets locaux, les données et les dossiers de compilation.

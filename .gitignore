@@ -54,3 +54,10 @@ Memorix-Submission.zip
 mobile/.expo/
 mobile/android/
 mobile/ios/
+
+# Local project notes and imported material
+/.aistudio/
+/public/assets/aistudio/
+/old material easy to reuse/
+/DEMO.md
+/*.pdf

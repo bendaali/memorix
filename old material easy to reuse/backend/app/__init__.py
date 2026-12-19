@@ -1,2 +1,0 @@
-"""DiaBuddy backend package."""
-
