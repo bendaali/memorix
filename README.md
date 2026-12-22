@@ -140,6 +140,4 @@ Le client [Expo et React Native](mobile/) utilise une [API FastAPI](backend/app/
 | [Graphe](backend/app/knowledge.py) et [quiz](backend/app/practice.py) | Extraction des notions, calcul des prérequis et suivi de la maîtrise |
 | [Visualisation](mobile/src/components/KnowledgeGraph.tsx) | Navigation entre les notions, les sources et les quiz |
 
-La version évaluée utilise `mobile/`, `backend/` et `docker-compose.yml`. Les anciens prototypes du dépôt sont exclus de l’archive.
-
-Pour reproduire l’archive avec Python 3.10 ou supérieur, placer l’APK dans `output/` ou à la racine, puis exécuter `python scripts/package.py`. Le script produit `output/Memorix-Submission.zip` et `output/SHA256SUMS.txt` en excluant les secrets locaux, les données et les dossiers de compilation.
+La version évaluée utilise `mobile/`, `backend/` et `docker-compose.yml`.
